@@ -31,6 +31,12 @@
 #include <Fonts/FreeSerifBold12pt7b.h>
 #include <Fonts/FreeSerif18pt7b.h>
 #include <Fonts/FreeSerifBold18pt7b.h>
+#include <Fonts/FreeSans9pt7b.h>        // "SANS": a free Helvetica/Arial-style face
+#include <Fonts/FreeSansBold9pt7b.h>
+#include <Fonts/FreeSans12pt7b.h>
+#include <Fonts/FreeSansBold12pt7b.h>
+#include <Fonts/FreeSans18pt7b.h>
+#include <Fonts/FreeSansBold18pt7b.h>
 
 #include "USB.h"
 #include "USBMSC.h"
@@ -49,13 +55,20 @@ static const uint8_t FULL_REFRESH_EVERY = 8;
 // ------------------------------------------------------------------ fonts
 
 struct Font { const char *name; const GFXfont *reg, *bold; };
-static const Font FONTS[] = {
-  {"TINY", nullptr, nullptr},                       // built-in 6x8
-  {"SMALL", &FreeSerif9pt7b, &FreeSerifBold9pt7b},
-  {"MEDIUM", &FreeSerif12pt7b, &FreeSerifBold12pt7b},
-  {"LARGE", &FreeSerif18pt7b, &FreeSerifBold18pt7b},
+// [typeface][size]: SERIF (FreeSerif) or SANS (FreeSans, Arial-like)
+static const Font FONT_TABLE[2][4] = {
+  {{"TINY", nullptr, nullptr},                      // built-in 6x8
+   {"SMALL", &FreeSerif9pt7b, &FreeSerifBold9pt7b},
+   {"MEDIUM", &FreeSerif12pt7b, &FreeSerifBold12pt7b},
+   {"LARGE", &FreeSerif18pt7b, &FreeSerifBold18pt7b}},
+  {{"TINY", nullptr, nullptr},
+   {"SMALL", &FreeSans9pt7b, &FreeSansBold9pt7b},
+   {"MEDIUM", &FreeSans12pt7b, &FreeSansBold12pt7b},
+   {"LARGE", &FreeSans18pt7b, &FreeSansBold18pt7b}},
 };
-static const uint8_t NFONTS = sizeof(FONTS) / sizeof(FONTS[0]);
+static const uint8_t NFONTS = 4;
+static const char *const FACE_NAME[2] = {"SERIF", "SANS"};
+#define FONTS (FONT_TABLE[s.face])
 
 enum Align : uint8_t { ALIGN_LEFT, ALIGN_JUSTIFY, ALIGN_HYPHEN };
 static const char *const ALIGN_NAME[3] = {"LEFT", "JUSTIFY", "HYPHEN"};
@@ -82,6 +95,7 @@ struct State {
   char file[64];          // open book (file name in ROOT)
   uint32_t id;            // cache id of the open book
   uint8_t font;
+  uint8_t face;           // 0 serif, 1 sans
   uint8_t align;          // ALIGN_LEFT / ALIGN_JUSTIFY / ALIGN_HYPHEN
   uint8_t rot;            // 0 portrait, 1 landscape
   uint32_t pos;           // byte offset of the current page
@@ -382,6 +396,7 @@ static void savePos() {
   snprintf(k, sizeof(k), "o%08lx", (unsigned long)s.id);
   p.putUInt(k, s.pos);
   p.putUChar("font", s.font);
+  p.putUChar("face", s.face);
   p.putUChar("align", s.align);
   p.putUChar("rot", s.rot);
   p.end();
@@ -405,7 +420,7 @@ static bool loadPages() {
   pages.clear();
   char ip[48];
   char ext[8];
-  snprintf(ext, sizeof(ext), "_%u%s.idx", s.font, s.align == ALIGN_HYPHEN ? "h" : "");
+  snprintf(ext, sizeof(ext), "_%u%s%s.idx", s.font, s.align == ALIGN_HYPHEN ? "h" : "", s.face ? "s" : "");
   cachePath(ip, sizeof(ip), s.id, ext);
   FILE *f = fopen(ip, "rb");
   if (f) {
@@ -636,7 +651,7 @@ static bool chapterMenu() {
 
 // Full-screen menu in big type. Returns: 0 back to the book, 1 library, 3 quit.
 static uint8_t readerMenu() {
-  const uint8_t N = 6;
+  const uint8_t N = 7;
   uint8_t sel = 0;
   for (;;) {
     readerRotation(true);
@@ -644,22 +659,23 @@ static uint8_t readerMenu() {
     display.fillRect(0, 0, DISPLAY_WIDTH, 24, GxEPD_BLACK);
     screen::centered("READER MENU", 17, &FreeMonoBold9pt7b, GxEPD_WHITE);
     for (uint8_t i = 0; i < N; i++) {
-      int16_t y = 29 + i * 28;
+      int16_t y = 27 + i * 24;
       bool hl = i == sel;
-      if (hl) display.fillRoundRect(4, y, 192, 25, 5, GxEPD_BLACK);
-      else display.drawRoundRect(4, y, 192, 25, 5, GxEPD_BLACK);
+      if (hl) display.fillRoundRect(4, y, 192, 22, 5, GxEPD_BLACK);
+      else display.drawRoundRect(4, y, 192, 22, 5, GxEPD_BLACK);
       char t[24];
       switch (i) {
         case 0: snprintf(t, sizeof(t), "FONT: %s", FONTS[s.font].name); break;
-        case 1: snprintf(t, sizeof(t), "ALIGN: %s", ALIGN_NAME[s.align]); break;
-        case 2: snprintf(t, sizeof(t), "VIEW: %s", VIEW_NAME[s.rot]); break;
-        case 3: snprintf(t, sizeof(t), "GO TO CHAPTER"); break;
-        case 4: snprintf(t, sizeof(t), "LIBRARY"); break;
+        case 1: snprintf(t, sizeof(t), "TYPE: %s", FACE_NAME[s.face]); break;
+        case 2: snprintf(t, sizeof(t), "ALIGN: %s", ALIGN_NAME[s.align]); break;
+        case 3: snprintf(t, sizeof(t), "VIEW: %s", VIEW_NAME[s.rot]); break;
+        case 4: snprintf(t, sizeof(t), "GO TO CHAPTER"); break;
+        case 5: snprintf(t, sizeof(t), "LIBRARY"); break;
         default: snprintf(t, sizeof(t), "BACK TO BOOK"); break;
       }
       display.setFont(&FreeMonoBold9pt7b);
       display.setTextColor(hl ? GxEPD_WHITE : GxEPD_BLACK);
-      display.setCursor(12, y + 17);
+      display.setCursor(12, y + 16);
       display.print(t);
     }
     readerRotation(false);
@@ -677,21 +693,27 @@ static uint8_t readerMenu() {
           s.pos = pages[pageOf(s.pos)];
           savePos();
           break;
-        case 1: {  // alignment; hyphenation changes the layout
+        case 1:  // typeface: SERIF <-> SANS (Arial-like); re-layout
+          s.face ^= 1;
+          loadPages();
+          s.pos = pages[pageOf(s.pos)];
+          savePos();
+          break;
+        case 2: {  // alignment; hyphenation changes the layout
           bool wasHyphen = s.align == ALIGN_HYPHEN;
           s.align = (s.align + 1) % 3;
           if (wasHyphen != (s.align == ALIGN_HYPHEN)) { loadPages(); s.pos = pages[pageOf(s.pos)]; }
           savePos();
           break;
         }
-        case 2:
+        case 3:
           s.rot ^= 1;
           savePos();
           break;
-        case 3:
+        case 4:
           if (chapterMenu()) return 0;
           break;
-        case 4: return 1;
+        case 5: return 1;
         default: return 0;
       }
     }
@@ -711,6 +733,7 @@ void newGame(uint8_t mode) {
   Preferences p;
   p.begin("reader", true);
   s.font = p.getUChar("font", 1);
+  s.face = p.getUChar("face", 0) ? 1 : 0;
   s.align = p.getUChar("align", ALIGN_JUSTIFY);
   s.rot = p.getUChar("rot", 0);
   String last = p.getString("last", "");
