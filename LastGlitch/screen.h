@@ -1,0 +1,29 @@
+// E-paper display and shared UI screens.
+#pragma once
+#include <Arduino.h>
+#include <GxEPD2_BW.h>
+#include "Display.h"
+
+extern GxEPD2_BW<WatchyDisplay, WatchyDisplay::HEIGHT> display;
+
+namespace screen {
+  void begin();
+  // Push the frame buffer to the panel. Partial refresh is fast (~0.3 s) and
+  // flicker-free; a full refresh (~2.5 s) clears ghosting.
+  void show(bool full = false);
+
+  // Text helpers (color defaults to black).
+  void centered(const char *text, int16_t baselineY, const GFXfont *font, uint16_t color = GxEPD_BLACK);
+  void rightAligned(const char *text, int16_t rightX, int16_t baselineY, const GFXfont *font, uint16_t color = GxEPD_BLACK);
+
+  void bootLogo();  // animated "The Last Glitch" splash (cold boot only)
+  void bootNote(const char *text);  // small boxed note under the logo (partial refresh)
+  void menu(const char *const *items, uint8_t count, uint8_t selected, const uint32_t *best);
+  void modeSelect(const char *game, const char *const *modes, uint8_t count, uint8_t selected,
+                  const char *leftHint = "BACK: menu", const char *rightHint = "MENU: start");
+  void watchFace(bool full, bool animate = false);  // time, date, battery; animate = minute glitch
+  bool editDateTime();                // interactive; true if a new time was saved
+  // status (optional) replaces the score/best lines
+  void paused(const char *game, uint32_t score, const char *status = nullptr);
+  void gameOver(const char *game, uint32_t score, uint32_t best, bool newBest, const char *status = nullptr);
+}

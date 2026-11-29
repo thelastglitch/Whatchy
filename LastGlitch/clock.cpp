@@ -1,0 +1,117 @@
+#include "clock.h"
+#include "hw.h"
+#include <Preferences.h>
+#include <sys/time.h>
+#include "soc/rtc.h"
+#include "esp_private/esp_clk.h"
+#include "esp_rtc_time.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+
+extern const int64_t BUILD_LOCAL_EPOCH;  // buildtime.cpp, written right before flashing
+
+namespace wclock {
+
+static bool xtal = false;
+
+// Every boot (including deep-sleep wakes) the core re-selects the internal RC
+// oscillator; switch the RTC slow clock to the 32 kHz crystal. The system
+// time stays continuous: esp_clk_slowclk_cal_set() first banks the time
+// counted so far at the old rate, and the ticks counted during deep sleep
+// (on the crystal) are banked at the crystal's rate on the next boot.
+void begin() {
+  if (!rtc_clk_32k_enabled()) rtc_clk_32k_enable(true);
+  uint32_t cal = rtc_clk_cal(RTC_CAL_32K_XTAL, 1024);
+  for (uint8_t i = 0; cal == 0 && i < 15; i++) {  // a cold crystal needs ~1 s to start
+    hw::sleepMs(100);
+    cal = rtc_clk_cal(RTC_CAL_32K_XTAL, 1024);
+  }
+  if (cal == 0) { xtal = false; return; }         // no crystal: stay on the RC oscillator
+  esp_rtc_get_time_us();                           // bank time at the old rate
+  rtc_clk_slow_src_set(SOC_RTC_SLOW_CLK_SRC_XTAL32K);
+  esp_clk_slowclk_cal_set(cal);
+  xtal = true;
+}
+
+bool crystalOk() { return xtal; }
+
+void now(struct tm &t) {
+  time_t s = time(nullptr);
+  localtime_r(&s, &t);
+}
+
+bool isSet() {
+  struct tm t;
+  now(t);
+  return t.tm_year + 1900 >= 2025;
+}
+
+void set(const struct tm &in) {
+  struct tm t = in;
+  t.tm_isdst = 0;
+  struct timeval tv = {mktime(&t), 0};
+  settimeofday(&tv, nullptr);
+}
+
+bool use24h() {
+  Preferences p;
+  p.begin("clock", true);
+  bool v = p.getBool("24h", true);
+  p.end();
+  return v;
+}
+
+void setUse24h(bool on) {
+  Preferences p;
+  p.begin("clock", false);
+  p.putBool("24h", on);
+  p.end();
+}
+
+// RTC_NOINIT memory survives a software restart; the calibration state the
+// system clock relies on may not, so the time is carried over explicitly.
+RTC_NOINIT_ATTR static uint32_t savedMagic;
+RTC_NOINIT_ATTR static int64_t savedUs;
+static const uint32_t SAVED_MAGIC = 0x7153C10Cu;
+
+void saveForRestart() {
+  struct timeval tv;
+  gettimeofday(&tv, nullptr);
+  savedUs = (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
+  savedMagic = SAVED_MAGIC;
+}
+
+void restoreAfterRestart() {
+  bool ok = savedMagic == SAVED_MAGIC && esp_reset_reason() == ESP_RST_SW;
+  savedMagic = 0;
+  if (!ok) return;
+  // + time since this boot started + ~0.3 s spent in the ROM/bootloader
+  int64_t us = savedUs + esp_timer_get_time() + 300000;
+  struct timeval tv = {(time_t)(us / 1000000), (suseconds_t)(us % 1000000)};
+  settimeofday(&tv, nullptr);
+}
+
+bool applyBuildTime() {
+  if (BUILD_LOCAL_EPOCH <= 0) return false;
+  Preferences p;
+  p.begin("clock", false);
+  int64_t applied = p.getLong64("build", 0);
+  bool fresh = applied != BUILD_LOCAL_EPOCH;
+  if (fresh) p.putLong64("build", BUILD_LOCAL_EPOCH);
+  p.end();
+  if (!fresh) return false;
+  // the stamp already includes the expected build + upload time; add the
+  // time since this boot began
+  int64_t us = BUILD_LOCAL_EPOCH * 1000000LL + esp_timer_get_time();
+  struct timeval tv = {(time_t)(us / 1000000), (suseconds_t)(us % 1000000)};
+  settimeofday(&tv, nullptr);
+  return true;
+}
+
+uint32_t secondsToNextMinute() {
+  struct tm t;
+  now(t);
+  return 60 - t.tm_sec;
+}
+
+}  // namespace wclock

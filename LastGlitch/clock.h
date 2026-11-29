@@ -1,0 +1,23 @@
+// Time keeping on the ESP32-S3's built-in RTC, clocked by the Watchy's
+// 32.768 kHz crystal (switched on at every boot: the prebuilt ESP32 core
+// defaults to the much less accurate internal RC oscillator).
+#pragma once
+#include <Arduino.h>
+#include <time.h>
+
+namespace wclock {
+  void begin();                     // call early in setup(), every boot
+  bool crystalOk();                 // the 32 kHz crystal is running
+  bool isSet();                     // a sensible date has been set
+  void now(struct tm &t);
+  void set(const struct tm &t);     // seconds are taken from t
+  bool use24h();
+  void setUse24h(bool on);
+  uint32_t secondsToNextMinute();
+  // Carry the time over a software restart (used when USB transfer ends).
+  void saveForRestart();
+  void restoreAfterRestart();   // call right after begin(); no-op if nothing saved
+  // First boot of a newly flashed firmware: set the clock from the local time
+  // stamped in at build time (buildtime.cpp). Returns true if it did.
+  bool applyBuildTime();
+}

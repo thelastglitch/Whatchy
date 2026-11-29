@@ -1,0 +1,7 @@
+# build output
+LastGlitch/build/
+# generated right before each flash by tools/stamp_time.py
+LastGlitch/buildstamp.h
+# local tool state
+.claude-flow/
+.swarm/

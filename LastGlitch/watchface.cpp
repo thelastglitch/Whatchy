@@ -1,0 +1,216 @@
+// Watch face and the date/time editor.
+#include "screen.h"
+#include "hw.h"
+#include "clock.h"
+#include "esp_sleep.h"
+#include <Fonts/FreeMonoBold9pt7b.h>
+#include <Fonts/FreeMonoBold12pt7b.h>
+#include <Fonts/FreeSansBold18pt7b.h>
+#include "DSEG7_Classic_Bold_53.h"
+
+static const char *const DAYS[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+static const char *const MONTHS[12] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+                                       "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+
+static void smallText(int16_t x, int16_t y, const char *t, uint16_t c = GxEPD_BLACK) {
+  display.setFont(nullptr);
+  display.setTextSize(1);
+  display.setTextColor(c);
+  display.setCursor(x, y);
+  display.print(t);
+}
+
+// Bigger battery: 44x22 icon (bolt when charging) + percentage.
+static void batteryIcon(int16_t x, int16_t y) {
+  uint8_t pct = hw::batteryPercent();
+  display.drawRoundRect(x, y, 44, 22, 4, GxEPD_BLACK);
+  display.drawRoundRect(x + 1, y + 1, 42, 20, 3, GxEPD_BLACK);
+  display.fillRect(x + 44, y + 7, 4, 8, GxEPD_BLACK);
+  display.fillRect(x + 4, y + 4, (36 * pct + 50) / 100, 14, GxEPD_BLACK);
+  if (hw::usbPlugged()) {  // lightning bolt
+    int16_t cx = x + 22;
+    display.fillRect(cx - 8, y + 2, 16, 18, GxEPD_WHITE);
+    display.fillTriangle(cx + 3, y + 3, cx - 5, y + 11, cx + 1, y + 11, GxEPD_BLACK);
+    display.fillTriangle(cx - 1, y + 10, cx + 5, y + 10, cx - 3, y + 19, GxEPD_BLACK);
+  }
+  char b[8];
+  snprintf(b, sizeof(b), "%u%%", pct);
+  display.setFont(&FreeMonoBold12pt7b);
+  display.setTextColor(GxEPD_BLACK);
+  display.setCursor(x + 54, y + 18);
+  display.print(b);
+}
+
+// The time drawn through a 1-bit canvas with rows torn sideways, an inverted
+// band and some noise: one "glitch" frame shown before the clean time.
+// strength: 3 = heavy ... 1 = light
+static void drawGlitchedTime(const char *text, int16_t top, uint32_t seed, uint8_t strength) {
+  const int16_t H = 64;
+  GFXcanvas1 *c = new GFXcanvas1(DISPLAY_WIDTH, H);
+  if (!c) return;
+  c->fillScreen(0);
+  c->setFont(&DSEG7_Classic_Bold_53);
+  c->setTextColor(1);  // 1 = ink on a canvas
+  int16_t x1, y1; uint16_t w, h;
+  c->getTextBounds(text, 0, 0, &x1, &y1, &w, &h);
+  c->setCursor((DISPLAY_WIDTH - (int16_t)w) / 2 - x1, 58);
+  c->print(text);
+  uint32_t r = seed * 2654435761u + 1;
+  auto rnd = [&](uint32_t n) { r = r * 1664525u + 1013904223u; return (r >> 8) % n; };
+  static bool row[DISPLAY_WIDTH];
+  for (uint8_t band = 0; band < 2 + strength * 2; band++) {  // tear bands of rows sideways
+    int16_t y0 = rnd(H - 6), bh = 2 + rnd(7), dx = (int16_t)rnd(strength * 8 + 1) - strength * 4;
+    for (int16_t y = y0; y < y0 + bh && y < H; y++) {
+      for (int16_t x = 0; x < DISPLAY_WIDTH; x++) row[x] = c->getPixel(x, y);
+      for (int16_t x = 0; x < DISPLAY_WIDTH; x++) c->drawPixel((x + dx + DISPLAY_WIDTH) % DISPLAY_WIDTH, y, row[x]);
+    }
+  }
+  for (uint8_t k = 0; k < strength; k++) {               // inverted strips
+    int16_t iy = rnd(H - 8), ix = rnd(100);
+    for (int16_t y = iy; y < iy + 2 + strength; y++)
+      for (int16_t x = ix; x < ix + 40 + (int16_t)rnd(60); x++) c->drawPixel(x, y, !c->getPixel(x, y));
+  }
+  for (uint8_t i = 0; i < 10 * strength; i++) c->fillRect(rnd(DISPLAY_WIDTH), rnd(H), 1 + rnd(4), 1 + rnd(2), rnd(2));
+  display.drawBitmap(0, top, c->getBuffer(), DISPLAY_WIDTH, H, GxEPD_BLACK);
+  delete c;
+}
+
+namespace screen {
+
+static void drawFace(const struct tm &t, uint8_t glitch) {  // glitch: 0 none, 1..3
+  bool set = wclock::isSet();
+  bool h24 = wclock::use24h();
+  display.fillScreen(GxEPD_WHITE);
+
+  // date
+  char b[24];
+  if (set) snprintf(b, sizeof(b), "%s %d %s", DAYS[t.tm_wday], t.tm_mday, MONTHS[t.tm_mon]);
+  else snprintf(b, sizeof(b), "SET THE TIME");
+  centered(b, 34, &FreeMonoBold12pt7b);
+  display.fillRect(20, 44, 160, 2, GxEPD_BLACK);
+  display.fillRect(20 + (t.tm_min * 7) % 120, 44, 18, 2, GxEPD_WHITE);  // a little glitch
+
+  // time
+  int hour = t.tm_hour;
+  if (!h24) { hour %= 12; if (!hour) hour = 12; }
+  if (set) snprintf(b, sizeof(b), h24 ? "%02d:%02d" : "%d:%02d", hour, t.tm_min);
+  else snprintf(b, sizeof(b), "--:--");
+  if (glitch) drawGlitchedTime(b, 60, t.tm_hour * 60 + t.tm_min + glitch * 7919, glitch);
+  else {
+    centered(b, 118, &DSEG7_Classic_Bold_53);
+    int16_t ty = 72 + (t.tm_min * 13) % 40;            // resting tears, moving each minute
+    display.fillRect(10, ty, 180, 2, GxEPD_WHITE);
+    display.fillRect(60 + (t.tm_min * 11) % 80, ty + 9, 30, 1, GxEPD_WHITE);
+  }
+  if (!h24 && set) smallText(DISPLAY_WIDTH - 20, 122, t.tm_hour < 12 ? "AM" : "PM");
+
+  // brand and battery
+  centered("THE LAST GLITCH", 148, &FreeMonoBold9pt7b);
+  display.fillRect(18 + (t.tm_min * 5) % 140, 141, 14, 2, GxEPD_WHITE);
+  display.drawFastHLine(0, 158, DISPLAY_WIDTH, GxEPD_BLACK);
+  batteryIcon(44, 168);
+}
+
+void watchFace(bool full, bool animate) {
+  struct tm t;
+  wclock::now(t);
+  if (animate && !full) {  // minute change: heavy, medium, light glitch, then clean
+    for (uint8_t g = 3; g >= 1; g--) {
+      drawFace(t, g);
+      show(false);
+    }
+  }
+  drawFace(t, 0);
+  show(full);
+}
+
+// ----------------------------------------------------------- time editor
+
+static int daysIn(int month, int year) {  // month 0..11
+  static const uint8_t D[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  if (month == 1 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0)) return 29;
+  return D[month];
+}
+
+bool editDateTime() {
+  struct tm t;
+  wclock::now(t);
+  if (!wclock::isSet()) { memset(&t, 0, sizeof(t)); t.tm_year = 2026 - 1900; t.tm_mday = 1; t.tm_hour = 12; }
+  int v[5] = {t.tm_hour, t.tm_min, t.tm_mday, t.tm_mon + 1, t.tm_year + 1900};
+  static const char *const NAMES[5] = {"HOUR", "MINUTE", "DAY", "MONTH", "YEAR"};
+  uint8_t f = 0;
+  for (;;) {
+    // clamp
+    v[0] = (v[0] + 24) % 24;
+    v[1] = (v[1] + 60) % 60;
+    if (v[3] < 1) v[3] = 12;
+    if (v[3] > 12) v[3] = 1;
+    if (v[4] < 2025) v[4] = 2099;
+    if (v[4] > 2099) v[4] = 2025;
+    int dim = daysIn(v[3] - 1, v[4]);
+    if (v[2] < 1) v[2] = dim;
+    if (v[2] > dim) v[2] = 1;
+
+    display.fillScreen(GxEPD_WHITE);
+    display.fillRect(0, 0, DISPLAY_WIDTH, 26, GxEPD_BLACK);
+    centered("SET TIME & DATE", 18, &FreeMonoBold9pt7b, GxEPD_WHITE);
+    // time  HH:MM
+    char b[8];
+    struct Field { int16_t x, y, w, h; };
+    const Field F[5] = {{38, 44, 54, 40}, {108, 44, 54, 40}, {14, 104, 44, 30}, {70, 104, 44, 30}, {126, 104, 62, 30}};
+    for (uint8_t i = 0; i < 5; i++) {
+      bool sel = i == f;
+      if (sel) display.fillRoundRect(F[i].x, F[i].y, F[i].w, F[i].h, 5, GxEPD_BLACK);
+      else display.drawRoundRect(F[i].x, F[i].y, F[i].w, F[i].h, 5, GxEPD_BLACK);
+      snprintf(b, sizeof(b), i == 4 ? "%04d" : "%02d", v[i]);
+      const GFXfont *font = i < 2 ? &FreeSansBold18pt7b : &FreeMonoBold12pt7b;
+      int16_t x1, y1; uint16_t w, h;
+      display.setFont(font);
+      display.getTextBounds(b, 0, 0, &x1, &y1, &w, &h);
+      display.setTextColor(sel ? GxEPD_WHITE : GxEPD_BLACK);
+      display.setCursor(F[i].x + (F[i].w - (int16_t)w) / 2 - x1, F[i].y + (F[i].h + (int16_t)h) / 2);
+      display.print(b);
+    }
+    display.fillRect(98, 56, 4, 4, GxEPD_BLACK);  // colon
+    display.fillRect(98, 70, 4, 4, GxEPD_BLACK);
+    smallText(58, 124, "/");
+    smallText(116, 124, "/");
+    char hint[32];
+    snprintf(hint, sizeof(hint), "editing: %s", NAMES[f]);
+    smallText((DISPLAY_WIDTH - (int16_t)strlen(hint) * 6) / 2, 146, hint);
+    display.drawFastHLine(0, 166, DISPLAY_WIDTH, GxEPD_BLACK);
+    smallText(4, 172, "UP/DOWN change  MENU next");
+    smallText(4, 186, f == 4 ? "MENU on YEAR saves" : "BACK previous / cancel");
+    show(false);
+
+    // holding UP/DOWN keeps stepping (one step per screen update)
+    input::refresh();
+    uint8_t h = input::held();
+    if ((h == BTN_UP || h == BTN_DOWN) && input::heldFor(h) >= 400) {
+      v[f] += h == BTN_UP ? 1 : -1;
+      continue;
+    }
+    uint8_t ev = input::wait(60000);
+    if (!ev) return false;
+    if (ev & (BTN_UP | BTN_DOWN)) {
+      v[f] += (ev & BTN_UP) ? 1 : -1;
+      continue;
+    }
+    if (ev & BTN_MENU) {
+      if (f < 4) { f++; continue; }
+      struct tm n;
+      memset(&n, 0, sizeof(n));
+      n.tm_hour = v[0]; n.tm_min = v[1]; n.tm_sec = 0;
+      n.tm_mday = v[2]; n.tm_mon = v[3] - 1; n.tm_year = v[4] - 1900;
+      wclock::set(n);
+      hw::buzz(40);
+      return true;
+    }
+    if (ev & BTN_BACK) {
+      if (f == 0) return false;
+      f--;
+    }
+  }
+}
+
+}  // namespace screen
