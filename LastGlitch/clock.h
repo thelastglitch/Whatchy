@@ -20,4 +20,8 @@ namespace wclock {
   // First boot of a newly flashed firmware: set the clock from the local time
   // stamped in at build time (buildtime.cpp). Returns true if it did.
   bool applyBuildTime();
+  // Time zone (minutes east of UTC) used by internet time sync. Set from the
+  // computer's zone when flashing; adjustable in Settings.
+  int16_t tzMinutes();
+  void setTzMinutes(int16_t m);
 }

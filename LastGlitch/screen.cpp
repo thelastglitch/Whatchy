@@ -211,6 +211,52 @@ void menu(const char *const *items, uint8_t count, uint8_t selected, const uint3
   show();
 }
 
+void list(const char *title, const char *const *items, uint8_t count, uint8_t selected,
+          const char *leftHint, const char *rightHint) {
+  display.fillScreen(WHITE);
+  display.fillRect(0, 0, DISPLAY_WIDTH, 26, BLACK);
+  centered(title, 18, &FreeMonoBold9pt7b, WHITE);
+  const uint8_t VISIBLE = 5;
+  const int16_t top = 32, rowH = 28;
+  uint8_t shown = count < VISIBLE ? count : VISIBLE;
+  uint8_t first = selected >= shown ? selected - shown + 1 : 0;
+  bool scroll = count > shown;
+  int16_t w = scroll ? 184 : 192;
+  for (uint8_t r = 0; r < shown; r++) {
+    uint8_t i = first + r;
+    int16_t y = top + r * rowH;
+    bool sel = i == selected;
+    if (sel) display.fillRoundRect(4, y, w, rowH - 4, 5, BLACK);
+    else display.drawRoundRect(4, y, w, rowH - 4, 5, BLACK);
+    display.setFont(&FreeMonoBold9pt7b);
+    display.setTextColor(sel ? WHITE : BLACK);
+    display.setCursor(12, y + 17);
+    display.print(items[i]);
+  }
+  if (scroll) {
+    const int16_t tx = DISPLAY_WIDTH - 5, th = shown * rowH - 4;
+    for (int16_t y = top; y < top + th; y += 2) display.drawPixel(tx + 1, y, BLACK);
+    int16_t thumbH = max<int16_t>(10, th * shown / count);
+    int16_t thumbY = top + (int32_t)(th - thumbH) * first / (count - shown);
+    display.fillRoundRect(tx, thumbY, 3, thumbH, 1, BLACK);
+  }
+  display.drawFastHLine(0, 178, DISPLAY_WIDTH, BLACK);
+  smallText(4, 186, leftHint);
+  smallText(DISPLAY_WIDTH - 4 - (int16_t)strlen(rightHint) * 6, 186, rightHint);
+  show();
+}
+
+void message(const char *title, const char *l1, const char *l2) {
+  display.fillScreen(WHITE);
+  display.fillRect(0, 0, DISPLAY_WIDTH, 26, BLACK);
+  centered(title, 18, &FreeMonoBold9pt7b, WHITE);
+  if (l1) centered(l1, 90, &FreeMonoBold9pt7b);
+  if (l2) centered(l2, 116, &FreeMonoBold9pt7b);
+  display.drawFastHLine(0, 178, DISPLAY_WIDTH, BLACK);
+  smallText(4, 186, "press a button");
+  show();
+}
+
 void modeSelect(const char *game, const char *const *modes, uint8_t count, uint8_t selected,
                 const char *leftHint, const char *rightHint) {
   display.fillScreen(WHITE);

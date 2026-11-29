@@ -9,6 +9,7 @@
 #include "esp_timer.h"
 
 extern const int64_t BUILD_LOCAL_EPOCH;  // buildtime.cpp, written right before flashing
+extern const int16_t BUILD_TZ_MINUTES;   // the flashing computer's UTC offset
 
 namespace wclock {
 
@@ -99,6 +100,7 @@ bool applyBuildTime() {
   bool fresh = applied != BUILD_LOCAL_EPOCH;
   if (fresh) p.putLong64("build", BUILD_LOCAL_EPOCH);
   p.end();
+  if (fresh) setTzMinutes(BUILD_TZ_MINUTES);
   if (!fresh) return false;
   // the stamp already includes the expected build + upload time; add the
   // time since this boot began
@@ -106,6 +108,21 @@ bool applyBuildTime() {
   struct timeval tv = {(time_t)(us / 1000000), (suseconds_t)(us % 1000000)};
   settimeofday(&tv, nullptr);
   return true;
+}
+
+int16_t tzMinutes() {
+  Preferences p;
+  p.begin("clock", true);
+  int16_t v = p.getShort("tz", 0);
+  p.end();
+  return v;
+}
+
+void setTzMinutes(int16_t m) {
+  Preferences p;
+  p.begin("clock", false);
+  p.putShort("tz", m);
+  p.end();
 }
 
 uint32_t secondsToNextMinute() {

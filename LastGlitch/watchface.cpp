@@ -132,6 +132,38 @@ static int daysIn(int month, int year) {  // month 0..11
   return D[month];
 }
 
+bool editTimeZone() {
+  int16_t tz = wclock::tzMinutes();
+  for (;;) {
+    display.fillScreen(GxEPD_WHITE);
+    display.fillRect(0, 0, DISPLAY_WIDTH, 26, GxEPD_BLACK);
+    centered("TIME ZONE", 18, &FreeMonoBold9pt7b, GxEPD_WHITE);
+    char b[16];
+    snprintf(b, sizeof(b), "UTC%c%d:%02d", tz < 0 ? '-' : '+', abs(tz) / 60, abs(tz) % 60);
+    display.fillRoundRect(20, 70, 160, 44, 6, GxEPD_BLACK);
+    centered(b, 101, &FreeSansBold18pt7b, GxEPD_WHITE);
+    smallText(14, 134, "Used by SYNC TIME (internet");
+    smallText(14, 146, "time arrives as UTC).");
+    display.drawFastHLine(0, 166, DISPLAY_WIDTH, GxEPD_BLACK);
+    smallText(4, 172, "UP/DOWN +/- 30 min");
+    smallText(4, 186, "MENU save   BACK cancel");
+    show(false);
+    input::refresh();
+    uint8_t h = input::held();
+    if ((h == BTN_UP || h == BTN_DOWN) && input::heldFor(h) >= 400) {
+      tz += h == BTN_UP ? 30 : -30;
+      tz = constrain(tz, -12 * 60, 14 * 60);
+      continue;
+    }
+    uint8_t ev = input::wait(60000);
+    if (!ev || (ev & BTN_BACK)) return false;
+    if (ev & BTN_UP) tz += 30;
+    if (ev & BTN_DOWN) tz -= 30;
+    tz = constrain(tz, -12 * 60, 14 * 60);
+    if (ev & BTN_MENU) { wclock::setTzMinutes(tz); return true; }
+  }
+}
+
 bool editDateTime() {
   struct tm t;
   wclock::now(t);

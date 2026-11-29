@@ -3,7 +3,7 @@
 //
 // Watch face (time + date, updated every minute from deep sleep)
 //   MENU -> home menu: BOOKS / GAMES / SETTINGS
-// No WiFi, no Bluetooth. Between inputs the ESP32-S3 light-sleeps; when idle
+// Wi-Fi only on request (set-up portal, internet time); no Bluetooth. Between inputs the ESP32-S3 light-sleeps; when idle
 // it deep-sleeps with the current screen left on the e-paper (the watch face
 // wakes once a minute to update), and state is kept in RTC memory.
 //
@@ -14,6 +14,7 @@
 #include "screen.h"
 #include "games.h"
 #include "clock.h"
+#include "netsync.h"
 #include "esp_system.h"
 
 static const char *const REBOUND_MODES[] = {"1 PLAYER", "2 PLAYERS"};
@@ -229,29 +230,56 @@ static void stepMenu() {
 }
 
 static void stepSettings() {
-  char clockItem[20];
+  const uint8_t N = 6;
+  char clockItem[20], zoneItem[24];
   snprintf(clockItem, sizeof(clockItem), "CLOCK: %s", wclock::use24h() ? "24H" : "12H");
-  const char *items[] = {"SET TIME & DATE", clockItem, "BACK"};
+  int16_t tz = wclock::tzMinutes();
+  snprintf(zoneItem, sizeof(zoneItem), "ZONE: UTC%c%d:%02d", tz < 0 ? '-' : '+', abs(tz) / 60, abs(tz) % 60);
+  const char *items[N] = {"SET TIME & DATE", clockItem, zoneItem, "WIFI SETUP", "SYNC TIME (NTP)", "BACK"};
+  if (settingsIdx >= N) settingsIdx = 0;
   if (!screenShowing) {
-    screen::modeSelect("SETTINGS", items, 3, settingsIdx, "BACK: home", "MENU: select");
+    screen::list("SETTINGS", items, N, settingsIdx, "BACK: home", "MENU: select");
     screenShowing = true;
   }
   uint8_t ev = input::wait(MENU_IDLE_MS);
   if (!ev) { watchAndSleep(); return; }
   if (input::quit()) { quitToMenu(); return; }
   uint8_t prev = settingsIdx;
-  if (ev & BTN_UP) settingsIdx = (settingsIdx + 2) % 3;
-  if (ev & BTN_DOWN) settingsIdx = (settingsIdx + 1) % 3;
+  if (ev & BTN_UP) settingsIdx = (settingsIdx + N - 1) % N;
+  if (ev & BTN_DOWN) settingsIdx = (settingsIdx + 1) % N;
   if (settingsIdx != prev) screenShowing = false;
   if (ev & BTN_BACK) { goTo(ST_HOME); return; }
-  if (ev & BTN_MENU) {
-    if (settingsIdx == 0) {
+  if (!(ev & BTN_MENU)) return;
+  screenShowing = false;
+  char msg[24];
+  switch (settingsIdx) {
+    case 0:
       if (screen::editDateTime()) { watchAndSleep(true); return; }  // show the new time
-      screenShowing = false;
-    } else if (settingsIdx == 1) {
+      break;
+    case 1:
       wclock::setUse24h(!wclock::use24h());
-      screenShowing = false;
-    } else goTo(ST_HOME);
+      break;
+    case 2:
+      screen::editTimeZone();
+      break;
+    case 3:  // Wi-Fi set-up portal, then set the clock right away (like the original)
+      if (wnet::setup()) {
+        bool ok = wnet::syncTime(msg, sizeof(msg));
+        screen::message("SYNC TIME", ok ? "Time set:" : "Sync failed:", msg);
+        input::wait(10000);
+      }
+      break;
+    case 4:
+      if (!wnet::hasCredentials()) {
+        screen::message("SYNC TIME", "No Wi-Fi saved", "use WIFI SETUP");
+      } else {
+        bool ok = wnet::syncTime(msg, sizeof(msg));
+        screen::message("SYNC TIME", ok ? "Time set:" : "Sync failed:", msg);
+      }
+      input::wait(10000);
+      break;
+    default:
+      goTo(ST_HOME);
   }
 }
 

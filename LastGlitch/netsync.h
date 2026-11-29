@@ -1,0 +1,14 @@
+// Wi-Fi features (off except while one of these runs):
+//  - setup(): a captive-portal web page to enter your Wi-Fi network, like the
+//    original Watchy firmware ("Last Glitch AP" -> 192.168.4.1)
+//  - syncTime(): set the clock from internet time (NTP), using the time zone
+//    from Settings
+#pragma once
+#include <Arduino.h>
+
+namespace wnet {
+  bool setup();                         // interactive screen; true if connected + saved
+  bool syncTime(char *msg, size_t n);   // msg receives a short result line
+  bool hasCredentials();
+  void savedSsid(char *out, size_t n);
+}

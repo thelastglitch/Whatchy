@@ -23,6 +23,11 @@ namespace screen {
                   const char *leftHint = "BACK: menu", const char *rightHint = "MENU: start");
   void watchFace(bool full, bool animate = false);  // time, date, battery; animate = minute glitch
   bool editDateTime();                // interactive; true if a new time was saved
+  bool editTimeZone();                // interactive; true if changed
+  // Scrolling list with a title bar (5 rows visible, scrollbar when longer).
+  void list(const char *title, const char *const *items, uint8_t count, uint8_t selected,
+            const char *leftHint, const char *rightHint);
+  void message(const char *title, const char *l1, const char *l2);  // simple info screen
   // status (optional) replaces the score/best lines
   void paused(const char *game, uint32_t score, const char *status = nullptr);
   void gameOver(const char *game, uint32_t score, uint32_t best, bool newBest, const char *status = nullptr);

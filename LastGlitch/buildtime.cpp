@@ -6,5 +6,7 @@
 #include "buildstamp.h"
 #else
 #define BUILD_STAMP 0
+#define BUILD_TZ 0
 #endif
 extern const int64_t BUILD_LOCAL_EPOCH = BUILD_STAMP;
+extern const int16_t BUILD_TZ_MINUTES = BUILD_TZ;
