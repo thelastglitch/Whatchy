@@ -140,11 +140,12 @@ static bool ntpQuery(const IPAddress &server, time_t &utc, uint32_t &fracUs) {
 
 static const char *const NTP_SERVERS[] = {"pool.ntp.org", "time.google.com", "time.cloudflare.com"};
 
-bool syncTime(char *msg, size_t n) {
-  panel("SYNC TIME", "Connecting...", nullptr, nullptr, nullptr, nullptr);
+bool syncTime(char *msg, size_t n, bool quiet) {
+  if (!quiet) panel("SYNC TIME", "Connecting...", nullptr, nullptr, nullptr, nullptr);
   if (connect() != WL_CONNECTED) {
     radioOff();
     snprintf(msg, n, "No Wi-Fi");
+    wclock::recordSync(time(nullptr), 0, false);
     return false;
   }
   time_t utc = 0;
@@ -155,11 +156,22 @@ bool syncTime(char *msg, size_t n) {
     if (!WiFi.hostByName(name, ip)) continue;
     if (ntpQuery(ip, utc, us)) { ok = true; break; }
   }
+  // the watch's own time at the moment the reply arrived
+  struct timeval before;
+  gettimeofday(&before, nullptr);
   radioOff();
-  if (!ok) { snprintf(msg, n, "No reply"); return false; }
+  if (!ok) {
+    snprintf(msg, n, "No reply");
+    wclock::recordSync(time(nullptr), 0, false);
+    return false;
+  }
   // the watch keeps local time: shift internet (UTC) time by the time zone
   struct timeval tv = {utc + (time_t)wclock::tzMinutes() * 60, (suseconds_t)us};
+  int64_t errMs = ((int64_t)before.tv_sec - tv.tv_sec) * 1000 + ((int64_t)before.tv_usec - tv.tv_usec) / 1000;
   settimeofday(&tv, nullptr);
+  if (errMs > 2000000000LL) errMs = 2000000000LL;    // clock was wildly off (e.g. never set)
+  if (errMs < -2000000000LL) errMs = -2000000000LL;
+  wclock::recordSync(tv.tv_sec, (int32_t)errMs, true);
   struct tm t;
   wclock::now(t);
   snprintf(msg, n, "%02d:%02d:%02d", t.tm_hour, t.tm_min, t.tm_sec);
@@ -205,10 +217,10 @@ static void ping(const IPAddress &target, PingResult &r) {
 }
 
 // Shows each step's result as it completes (small text, one line per step).
-static char lines[9][34];
+static char lines[8][20];
 static uint8_t nLines = 0;
 static void addLine(const char *fmt, ...) {
-  if (nLines >= 9) return;
+  if (nLines >= 8) return;
   va_list ap;
   va_start(ap, fmt);
   vsnprintf(lines[nLines++], sizeof(lines[0]), fmt, ap);
@@ -216,16 +228,21 @@ static void addLine(const char *fmt, ...) {
   display.fillScreen(GxEPD_WHITE);
   display.fillRect(0, 0, DISPLAY_WIDTH, 26, GxEPD_BLACK);
   screen::centered("WIFI TEST", 18, &FreeMonoBold9pt7b, GxEPD_WHITE);
-  for (uint8_t i = 0; i < nLines; i++) smallText(4, 34 + i * 15, lines[i]);
+  display.setFont(&FreeMonoBold9pt7b);
+  display.setTextColor(GxEPD_BLACK);
+  for (uint8_t i = 0; i < nLines; i++) {  // large type, up to 17 characters a line
+    display.setCursor(4, 46 + i * 19);
+    display.print(lines[i]);
+  }
   screen::show(false);
 }
 
 static const char *statusName(wl_status_t s) {
   switch (s) {
-    case WL_NO_SSID_AVAIL: return "network not found";
-    case WL_CONNECT_FAILED: return "wrong password?";
-    case WL_CONNECTION_LOST: return "connection lost";
-    case WL_DISCONNECTED: return "timed out";
+    case WL_NO_SSID_AVAIL: return "no network";
+    case WL_CONNECT_FAILED: return "password?";
+    case WL_CONNECTION_LOST: return "lost";
+    case WL_DISCONNECTED: return "timeout";
     case WL_IDLE_STATUS: return "idle";
     default: return "failed";
   }
@@ -235,38 +252,37 @@ void test() {
   nLines = 0;
   char ssid[34];
   savedSsid(ssid, sizeof(ssid));
-  if (!ssid[0]) { addLine("No Wi-Fi saved: use WIFI SETUP"); return; }
-  addLine("Joining %.20s...", ssid);
+  if (!ssid[0]) { addLine("No Wi-Fi saved"); addLine("use WIFI SETUP"); return; }
+  addLine("JOIN %.12s", ssid);
   wl_status_t st = connect();
   if (st != WL_CONNECTED) {
-    addLine("1 WIFI FAIL: %s", statusName(st));
+    addLine("WIFI FAIL:");
+    addLine(" %s", statusName(st));
     radioOff();
     return;
   }
-  addLine("1 WIFI ok, signal %d dBm", WiFi.RSSI());
-  addLine("2 IP %s", WiFi.localIP().toString().c_str());
+  addLine("WIFI ok %ddBm", WiFi.RSSI());
+  addLine("IP%s", WiFi.localIP().toString().c_str());
   PingResult r;
-  IPAddress gw = WiFi.gatewayIP();
-  ping(gw, r);
-  addLine("3 ROUTER %s %lu/%lu %lums", gw.toString().c_str(), (unsigned long)r.recv, (unsigned long)r.sent,
+  ping(WiFi.gatewayIP(), r);
+  addLine("ROUTER %lu/%lu %lums", (unsigned long)r.recv, (unsigned long)r.sent,
           (unsigned long)(r.recv ? r.totalMs / r.recv : 0));
   IPAddress ntpIp;
   bool dns = WiFi.hostByName(NTP_SERVERS[0], ntpIp);
-  if (dns) addLine("4 DNS ok %s", ntpIp.toString().c_str());
-  else addLine("4 DNS FAIL (dns %s)", WiFi.dnsIP().toString().c_str());
+  addLine(dns ? "DNS ok" : "DNS FAIL");
   ping(IPAddress(8, 8, 8, 8), r);
-  addLine("5 INTERNET 8.8.8.8 %lu/%lu %lums", (unsigned long)r.recv, (unsigned long)r.sent,
+  addLine("NET %lu/%lu %lums", (unsigned long)r.recv, (unsigned long)r.sent,
           (unsigned long)(r.recv ? r.totalMs / r.recv : 0));
   time_t utc;
   uint32_t us;
   if (dns && ntpQuery(ntpIp, utc, us)) {
     struct tm t;
     gmtime_r(&utc, &t);
-    addLine("6 NTP ok %02d:%02d:%02d UTC", t.tm_hour, t.tm_min, t.tm_sec);
+    addLine("NTP %02d:%02d:%02dZ", t.tm_hour, t.tm_min, t.tm_sec);
   } else if (ntpQuery(IPAddress(216, 239, 35, 0), utc, us)) {  // time.google.com by address
-    addLine("6 NTP ok via IP (DNS issue)");
+    addLine("NTP ok by IP");
   } else {
-    addLine("6 NTP FAIL: no reply (UDP 123?)");
+    addLine("NTP no reply");
   }
   radioOff();
 }

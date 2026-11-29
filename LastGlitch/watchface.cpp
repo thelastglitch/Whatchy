@@ -77,6 +77,33 @@ static void drawGlitchedTime(const char *text, int16_t top, uint32_t seed, uint8
 
 namespace screen {
 
+// "SYNC 06:00 ERR +0.8s" (today) / "SYNC 28 NOV ERR -2s" / "SYNC FAILED 06:00".
+static void fmtError(char *out, size_t n, int32_t ms) {
+  int32_t a = ms < 0 ? -ms : ms;
+  char sign = ms < 0 ? '-' : '+';
+  if (a >= 1000000000) snprintf(out, n, "RESET");                       // clock had been unset
+  else if (a < 10000) snprintf(out, n, "%c%ld.%lds", sign, (long)(a / 1000), (long)((a % 1000 + 50) / 100 % 10));
+  else if (a < 600000) snprintf(out, n, "%c%lds", sign, (long)((a + 500) / 1000));
+  else if (a < 86400000) snprintf(out, n, "%c%ldm", sign, (long)(a / 60000));
+  else snprintf(out, n, "%c%ldd", sign, (long)(a / 86400000));
+}
+
+static void syncLine(char *out, size_t n, const struct tm &now) {
+  wclock::SyncInfo si = wclock::lastSync();
+  if (!si.when) { snprintf(out, n, "NOT SYNCED YET"); return; }
+  time_t w = (time_t)si.when;
+  struct tm st;
+  localtime_r(&w, &st);
+  char when[12];
+  bool today = st.tm_year == now.tm_year && st.tm_yday == now.tm_yday;
+  if (today) snprintf(when, sizeof(when), "%02d:%02d", st.tm_hour, st.tm_min);
+  else snprintf(when, sizeof(when), "%d %s", st.tm_mday, MONTHS[st.tm_mon]);
+  if (!si.ok) { snprintf(out, n, "SYNC FAILED %s", when); return; }
+  char err[12];
+  fmtError(err, sizeof(err), si.errorMs);
+  snprintf(out, n, "SYNC %s ERR %s", when, err);
+}
+
 static void drawFace(const struct tm &t, uint8_t glitch) {  // glitch: 0 none, 1..3
   bool set = wclock::isSet();
   bool h24 = wclock::use24h();
@@ -103,6 +130,11 @@ static void drawFace(const struct tm &t, uint8_t glitch) {  // glitch: 0 none, 1
     display.fillRect(60 + (t.tm_min * 11) % 80, ty + 9, 30, 1, GxEPD_WHITE);
   }
   if (!h24 && set) smallText(DISPLAY_WIDTH - 20, 122, t.tm_hour < 12 ? "AM" : "PM");
+
+  // last internet time sync and the error it corrected
+  char sl[32];
+  syncLine(sl, sizeof(sl), t);
+  smallText((DISPLAY_WIDTH - (int16_t)strlen(sl) * 6) / 2, 126, sl);
 
   // brand and battery
   centered("THE LAST GLITCH", 148, &FreeMonoBold9pt7b);
@@ -142,8 +174,8 @@ bool editTimeZone() {
     snprintf(b, sizeof(b), "UTC%c%d:%02d", tz < 0 ? '-' : '+', abs(tz) / 60, abs(tz) % 60);
     display.fillRoundRect(20, 70, 160, 44, 6, GxEPD_BLACK);
     centered(b, 101, &FreeSansBold18pt7b, GxEPD_WHITE);
-    smallText(14, 134, "Used by SYNC TIME (internet");
-    smallText(14, 146, "time arrives as UTC).");
+    smallText(14, 134, "Saving shifts the clock by the");
+    smallText(14, 146, "difference. Used by time sync.");
     display.drawFastHLine(0, 166, DISPLAY_WIDTH, GxEPD_BLACK);
     smallText(4, 172, "UP/DOWN +/- 30 min");
     smallText(4, 186, "MENU save   BACK cancel");
@@ -160,7 +192,46 @@ bool editTimeZone() {
     if (ev & BTN_UP) tz += 30;
     if (ev & BTN_DOWN) tz -= 30;
     tz = constrain(tz, -12 * 60, 14 * 60);
-    if (ev & BTN_MENU) { wclock::setTzMinutes(tz); return true; }
+    if (ev & BTN_MENU) { wclock::changeTimeZone(tz); return true; }  // shifts the clock too
+  }
+}
+
+// Daily auto-sync time: OFF or 00:00..23:45 in 15-minute steps.
+bool editAutoSync() {
+  int16_t m = wclock::autoSyncMinute();
+  for (;;) {
+    display.fillScreen(GxEPD_WHITE);
+    display.fillRect(0, 0, DISPLAY_WIDTH, 26, GxEPD_BLACK);
+    centered("AUTO SYNC", 18, &FreeMonoBold9pt7b, GxEPD_WHITE);
+    char b[16];
+    if (m < 0) snprintf(b, sizeof(b), "OFF");
+    else snprintf(b, sizeof(b), "%02d:%02d", m / 60, m % 60);
+    display.fillRoundRect(30, 70, 140, 44, 6, GxEPD_BLACK);
+    centered(b, 101, &FreeSansBold18pt7b, GxEPD_WHITE);
+    smallText(14, 134, "Internet time sync once a day");
+    smallText(14, 146, "at this time (needs Wi-Fi).");
+    display.drawFastHLine(0, 166, DISPLAY_WIDTH, GxEPD_BLACK);
+    smallText(4, 172, "UP/DOWN +/- 15 min (or OFF)");
+    smallText(4, 186, "MENU save   BACK cancel");
+    show(false);
+    input::refresh();
+    uint8_t h = input::held();
+    int8_t step = 0;
+    if ((h == BTN_UP || h == BTN_DOWN) && input::heldFor(h) >= 400) step = h == BTN_UP ? 1 : -1;
+    else {
+      uint8_t ev = input::wait(60000);
+      if (!ev || (ev & BTN_BACK)) return false;
+      if (ev & BTN_MENU) { wclock::setAutoSyncMinute(m); return true; }
+      if (ev & BTN_UP) step = 1;
+      if (ev & BTN_DOWN) step = -1;
+    }
+    if (step) {  // OFF -> 00:00 -> ... -> 23:45 -> OFF
+      int16_t slot = m < 0 ? -1 : m / 15;
+      slot += step;
+      if (slot > 95) slot = -1;
+      if (slot < -1) slot = 95;
+      m = slot < 0 ? -1 : slot * 15;
+    }
   }
 }
 

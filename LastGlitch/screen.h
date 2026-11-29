@@ -24,6 +24,7 @@ namespace screen {
   void watchFace(bool full, bool animate = false);  // time, date, battery; animate = minute glitch
   bool editDateTime();                // interactive; true if a new time was saved
   bool editTimeZone();                // interactive; true if changed
+  bool editAutoSync();                // interactive; true if changed
   // Scrolling list with a title bar (5 rows visible, scrollbar when longer).
   void list(const char *title, const char *const *items, uint8_t count, uint8_t selected,
             const char *leftHint, const char *rightHint);

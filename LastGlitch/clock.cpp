@@ -125,6 +125,72 @@ void setTzMinutes(int16_t m) {
   p.end();
 }
 
+void changeTimeZone(int16_t m) {
+  int16_t old = tzMinutes();
+  if (m == old) return;
+  struct timeval tv;
+  gettimeofday(&tv, nullptr);
+  tv.tv_sec += (time_t)(m - old) * 60;
+  settimeofday(&tv, nullptr);
+  setTzMinutes(m);
+}
+
+void recordSync(int64_t when, int32_t errorMs, bool ok) {
+  Preferences p;
+  p.begin("clock", false);
+  p.putLong64("syncAt", when);
+  if (ok) p.putInt("syncErr", errorMs);
+  p.putBool("syncOk", ok);
+  p.end();
+}
+
+SyncInfo lastSync() {
+  Preferences p;
+  p.begin("clock", true);
+  SyncInfo s = {p.getLong64("syncAt", 0), p.getInt("syncErr", 0), p.getBool("syncOk", false)};
+  p.end();
+  return s;
+}
+
+int16_t autoSyncMinute() {
+  Preferences p;
+  p.begin("clock", true);
+  int16_t v = p.getShort("autoAt", 3 * 60);  // default: 03:00 every day
+  p.end();
+  return v;
+}
+
+void setAutoSyncMinute(int16_t m) {
+  Preferences p;
+  p.begin("clock", false);
+  p.putShort("autoAt", m);
+  p.end();
+}
+
+static int32_t dayKey(const struct tm &t) { return (t.tm_year + 1900) * 10000 + (t.tm_mon + 1) * 100 + t.tm_mday; }
+
+bool autoSyncDue() {
+  int16_t at = autoSyncMinute();
+  if (at < 0 || !isSet()) return false;
+  struct tm t;
+  now(t);
+  if (t.tm_hour * 60 + t.tm_min < at) return false;
+  Preferences p;
+  p.begin("clock", true);
+  int32_t done = p.getInt("autoDay", 0);
+  p.end();
+  return done != dayKey(t);
+}
+
+void markAutoSyncDone() {
+  struct tm t;
+  now(t);
+  Preferences p;
+  p.begin("clock", false);
+  p.putInt("autoDay", dayKey(t));
+  p.end();
+}
+
 uint32_t secondsToNextMinute() {
   struct tm t;
   now(t);

@@ -24,4 +24,19 @@ namespace wclock {
   // computer's zone when flashing; adjustable in Settings.
   int16_t tzMinutes();
   void setTzMinutes(int16_t m);
+  void changeTimeZone(int16_t m);   // also shifts the current time by the difference
+
+  // Internet time sync bookkeeping.
+  struct SyncInfo {
+    int64_t when;        // local time of the last attempt (0 = never)
+    int32_t errorMs;     // how far the clock was off: + = it was fast
+    bool ok;             // the last attempt succeeded
+  };
+  void recordSync(int64_t when, int32_t errorMs, bool ok);
+  SyncInfo lastSync();
+  // Daily automatic sync: minute of the day, or -1 = off.
+  int16_t autoSyncMinute();
+  void setAutoSyncMinute(int16_t m);
+  bool autoSyncDue();               // today's sync time has passed and it hasn't run today
+  void markAutoSyncDone();
 }

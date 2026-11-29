@@ -127,6 +127,13 @@ static bool watchAndSleep(bool forceFull) {
   app = ST_WATCH;
   input::refresh();
   uint8_t before = input::held();          // e.g. BACK still held from the menu
+  // daily internet time sync, quietly, from the watch face
+  if (wclock::autoSyncDue()) {
+    wclock::markAutoSyncDone();  // once a day, even if it fails
+    char msg[24];
+    if (wnet::hasCredentials()) wnet::syncTime(msg, sizeof(msg), true);
+    drawnMinute = -1;            // redraw with the new time / sync info
+  }
   struct tm t;
   wclock::now(t);
   int32_t minuteId = (int32_t)(time(nullptr) / 60);
@@ -230,12 +237,15 @@ static void stepMenu() {
 }
 
 static void stepSettings() {
-  const uint8_t N = 7;
-  char clockItem[20], zoneItem[24];
+  const uint8_t N = 8;
+  char clockItem[20], zoneItem[24], autoItem[24];
   snprintf(clockItem, sizeof(clockItem), "CLOCK: %s", wclock::use24h() ? "24H" : "12H");
   int16_t tz = wclock::tzMinutes();
   snprintf(zoneItem, sizeof(zoneItem), "ZONE: UTC%c%d:%02d", tz < 0 ? '-' : '+', abs(tz) / 60, abs(tz) % 60);
-  const char *items[N] = {"SET TIME & DATE", clockItem, zoneItem, "WIFI SETUP", "SYNC TIME (NTP)", "WIFI TEST", "BACK"};
+  int16_t at = wclock::autoSyncMinute();
+  if (at < 0) snprintf(autoItem, sizeof(autoItem), "AUTO SYNC: OFF");
+  else snprintf(autoItem, sizeof(autoItem), "AUTO SYNC: %02d:%02d", at / 60, at % 60);
+  const char *items[N] = {"SET TIME & DATE", clockItem, zoneItem, autoItem, "WIFI SETUP", "SYNC NOW", "WIFI TEST", "BACK"};
   if (settingsIdx >= N) settingsIdx = 0;
   if (!screenShowing) {
     screen::list("SETTINGS", items, N, settingsIdx, "BACK: home", "MENU: select");
@@ -262,14 +272,17 @@ static void stepSettings() {
     case 2:
       screen::editTimeZone();
       break;
-    case 3:  // Wi-Fi set-up portal, then set the clock right away (like the original)
+    case 3:
+      screen::editAutoSync();
+      break;
+    case 4:  // Wi-Fi set-up portal, then set the clock right away (like the original)
       if (wnet::setup()) {
         bool ok = wnet::syncTime(msg, sizeof(msg));
         screen::message("SYNC TIME", ok ? "Time set:" : "Sync failed:", msg);
         input::wait(10000);
       }
       break;
-    case 4:
+    case 5:
       if (!wnet::hasCredentials()) {
         screen::message("SYNC TIME", "No Wi-Fi saved", "use WIFI SETUP");
       } else {
@@ -278,7 +291,7 @@ static void stepSettings() {
       }
       input::wait(10000);
       break;
-    case 5:  // step-by-step connection test; stays on screen until a button
+    case 6:  // step-by-step connection test; stays on screen until a button
       wnet::test();
       input::wait(120000);
       break;
