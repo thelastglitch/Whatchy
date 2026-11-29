@@ -9,6 +9,7 @@
 namespace wnet {
   bool setup();                         // interactive screen; true if connected + saved
   bool syncTime(char *msg, size_t n);   // msg receives a short result line
+  void test();                          // step-by-step connection diagnosis on screen
   bool hasCredentials();
   void savedSsid(char *out, size_t n);
 }

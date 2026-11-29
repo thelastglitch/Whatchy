@@ -230,12 +230,12 @@ static void stepMenu() {
 }
 
 static void stepSettings() {
-  const uint8_t N = 6;
+  const uint8_t N = 7;
   char clockItem[20], zoneItem[24];
   snprintf(clockItem, sizeof(clockItem), "CLOCK: %s", wclock::use24h() ? "24H" : "12H");
   int16_t tz = wclock::tzMinutes();
   snprintf(zoneItem, sizeof(zoneItem), "ZONE: UTC%c%d:%02d", tz < 0 ? '-' : '+', abs(tz) / 60, abs(tz) % 60);
-  const char *items[N] = {"SET TIME & DATE", clockItem, zoneItem, "WIFI SETUP", "SYNC TIME (NTP)", "BACK"};
+  const char *items[N] = {"SET TIME & DATE", clockItem, zoneItem, "WIFI SETUP", "SYNC TIME (NTP)", "WIFI TEST", "BACK"};
   if (settingsIdx >= N) settingsIdx = 0;
   if (!screenShowing) {
     screen::list("SETTINGS", items, N, settingsIdx, "BACK: home", "MENU: select");
@@ -277,6 +277,10 @@ static void stepSettings() {
         screen::message("SYNC TIME", ok ? "Time set:" : "Sync failed:", msg);
       }
       input::wait(10000);
+      break;
+    case 5:  // step-by-step connection test; stays on screen until a button
+      wnet::test();
+      input::wait(120000);
       break;
     default:
       goTo(ST_HOME);

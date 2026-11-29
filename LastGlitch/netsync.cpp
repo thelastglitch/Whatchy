@@ -5,8 +5,9 @@
 #include <WiFi.h>
 #include <WiFiManager.h>
 #include <esp_wifi.h>
-#include <esp_sntp.h>
+#include <WiFiUdp.h>
 #include <sys/time.h>
+#include "ping/ping_sock.h"
 #include <Fonts/FreeMonoBold9pt7b.h>
 
 namespace wnet {
@@ -92,37 +93,182 @@ bool setup() {
   return ok;
 }
 
-// ------------------------------------------------------------------ NTP
+// ------------------------------------------------------------ connect
 
-bool syncTime(char *msg, size_t n) {
-  panel("SYNC TIME", "Connecting...", nullptr, nullptr, nullptr, nullptr);
+// Joins the saved network. Returns the final WiFi status.
+static wl_status_t connect() {
   WiFi.mode(WIFI_STA);
   WiFi.begin();  // the network saved by WIFI SETUP
   uint32_t t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < CONNECT_TIMEOUT_MS) delay(100);
-  if (WiFi.status() != WL_CONNECTED) {
+  return WiFi.status();
+}
+
+// ------------------------------------------------------------------ NTP
+
+// One NTP request straight over UDP; utc receives seconds since 1970.
+static bool ntpQuery(const IPAddress &server, time_t &utc, uint32_t &fracUs) {
+  WiFiUDP udp;
+  if (!udp.begin(12300 + (esp_random() % 1000))) return false;
+  uint8_t pkt[48] = {0};
+  pkt[0] = 0x1B;  // LI 0, version 3, client mode
+  bool ok = false;
+  for (uint8_t attempt = 0; attempt < 3 && !ok; attempt++) {
+    udp.beginPacket(server, 123);
+    udp.write(pkt, sizeof(pkt));
+    udp.endPacket();
+    uint32_t t0 = millis();
+    while (millis() - t0 < 1500) {
+      if (udp.parsePacket() >= 48) {
+        uint8_t r[48];
+        udp.read(r, 48);
+        uint32_t secs = (uint32_t)r[40] << 24 | (uint32_t)r[41] << 16 | (uint32_t)r[42] << 8 | r[43];
+        uint32_t frac = (uint32_t)r[44] << 24 | (uint32_t)r[45] << 16 | (uint32_t)r[46] << 8 | r[47];
+        if (secs > 2208988800UL) {
+          utc = (time_t)(secs - 2208988800UL);  // NTP epoch is 1900
+          fracUs = (uint32_t)(((uint64_t)frac * 1000000ULL) >> 32);
+          ok = true;
+        }
+        break;
+      }
+      delay(10);
+    }
+  }
+  udp.stop();
+  return ok;
+}
+
+static const char *const NTP_SERVERS[] = {"pool.ntp.org", "time.google.com", "time.cloudflare.com"};
+
+bool syncTime(char *msg, size_t n) {
+  panel("SYNC TIME", "Connecting...", nullptr, nullptr, nullptr, nullptr);
+  if (connect() != WL_CONNECTED) {
     radioOff();
     snprintf(msg, n, "No Wi-Fi");
     return false;
   }
-  // NTP sets the system clock to UTC; the watch keeps local time, so read the
-  // UTC result and shift it by the time zone afterwards.
-  sntp_set_time_sync_notification_cb(nullptr);
-  configTime(0, 0, "pool.ntp.org", "time.google.com");
-  t0 = millis();
-  while (sntp_get_sync_status() != SNTP_SYNC_STATUS_COMPLETED && millis() - t0 < NTP_TIMEOUT_MS) delay(100);
-  bool synced = sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED;
-  struct timeval tv;
-  gettimeofday(&tv, nullptr);
-  esp_sntp_stop();
+  time_t utc = 0;
+  uint32_t us = 0;
+  bool ok = false;
+  for (const char *name : NTP_SERVERS) {
+    IPAddress ip;
+    if (!WiFi.hostByName(name, ip)) continue;
+    if (ntpQuery(ip, utc, us)) { ok = true; break; }
+  }
   radioOff();
-  if (!synced) { snprintf(msg, n, "No reply"); return false; }
-  tv.tv_sec += (time_t)wclock::tzMinutes() * 60;
+  if (!ok) { snprintf(msg, n, "No reply"); return false; }
+  // the watch keeps local time: shift internet (UTC) time by the time zone
+  struct timeval tv = {utc + (time_t)wclock::tzMinutes() * 60, (suseconds_t)us};
   settimeofday(&tv, nullptr);
   struct tm t;
   wclock::now(t);
   snprintf(msg, n, "%02d:%02d:%02d", t.tm_hour, t.tm_min, t.tm_sec);
   return true;
+}
+
+// ------------------------------------------------------------- Wi-Fi test
+
+struct PingResult { uint32_t sent, recv, totalMs; volatile bool done; };
+
+static void pingOk(esp_ping_handle_t h, void *arg) {
+  PingResult *r = (PingResult *)arg;
+  uint32_t t;
+  esp_ping_get_profile(h, ESP_PING_PROF_TIMEGAP, &t, sizeof(t));
+  r->recv++;
+  r->totalMs += t;
+}
+static void pingEnd(esp_ping_handle_t h, void *arg) {
+  PingResult *r = (PingResult *)arg;
+  esp_ping_get_profile(h, ESP_PING_PROF_REQUEST, &r->sent, sizeof(r->sent));
+  r->done = true;
+}
+
+static void ping(const IPAddress &target, PingResult &r) {
+  r = {0, 0, 0, false};
+  esp_ping_config_t cfg = ESP_PING_DEFAULT_CONFIG();
+  cfg.target_addr.type = IPADDR_TYPE_V4;
+  cfg.target_addr.u_addr.ip4.addr = (uint32_t)target;
+  cfg.count = 4;
+  cfg.interval_ms = 300;
+  cfg.timeout_ms = 1000;
+  esp_ping_callbacks_t cbs = {};
+  cbs.cb_args = &r;
+  cbs.on_ping_success = pingOk;
+  cbs.on_ping_end = pingEnd;
+  esp_ping_handle_t h;
+  if (esp_ping_new_session(&cfg, &cbs, &h) != ESP_OK) { r.done = true; return; }
+  esp_ping_start(h);
+  uint32_t t0 = millis();
+  while (!r.done && millis() - t0 < 8000) delay(20);
+  esp_ping_stop(h);
+  esp_ping_delete_session(h);
+}
+
+// Shows each step's result as it completes (small text, one line per step).
+static char lines[9][34];
+static uint8_t nLines = 0;
+static void addLine(const char *fmt, ...) {
+  if (nLines >= 9) return;
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(lines[nLines++], sizeof(lines[0]), fmt, ap);
+  va_end(ap);
+  display.fillScreen(GxEPD_WHITE);
+  display.fillRect(0, 0, DISPLAY_WIDTH, 26, GxEPD_BLACK);
+  screen::centered("WIFI TEST", 18, &FreeMonoBold9pt7b, GxEPD_WHITE);
+  for (uint8_t i = 0; i < nLines; i++) smallText(4, 34 + i * 15, lines[i]);
+  screen::show(false);
+}
+
+static const char *statusName(wl_status_t s) {
+  switch (s) {
+    case WL_NO_SSID_AVAIL: return "network not found";
+    case WL_CONNECT_FAILED: return "wrong password?";
+    case WL_CONNECTION_LOST: return "connection lost";
+    case WL_DISCONNECTED: return "timed out";
+    case WL_IDLE_STATUS: return "idle";
+    default: return "failed";
+  }
+}
+
+void test() {
+  nLines = 0;
+  char ssid[34];
+  savedSsid(ssid, sizeof(ssid));
+  if (!ssid[0]) { addLine("No Wi-Fi saved: use WIFI SETUP"); return; }
+  addLine("Joining %.20s...", ssid);
+  wl_status_t st = connect();
+  if (st != WL_CONNECTED) {
+    addLine("1 WIFI FAIL: %s", statusName(st));
+    radioOff();
+    return;
+  }
+  addLine("1 WIFI ok, signal %d dBm", WiFi.RSSI());
+  addLine("2 IP %s", WiFi.localIP().toString().c_str());
+  PingResult r;
+  IPAddress gw = WiFi.gatewayIP();
+  ping(gw, r);
+  addLine("3 ROUTER %s %lu/%lu %lums", gw.toString().c_str(), (unsigned long)r.recv, (unsigned long)r.sent,
+          (unsigned long)(r.recv ? r.totalMs / r.recv : 0));
+  IPAddress ntpIp;
+  bool dns = WiFi.hostByName(NTP_SERVERS[0], ntpIp);
+  if (dns) addLine("4 DNS ok %s", ntpIp.toString().c_str());
+  else addLine("4 DNS FAIL (dns %s)", WiFi.dnsIP().toString().c_str());
+  ping(IPAddress(8, 8, 8, 8), r);
+  addLine("5 INTERNET 8.8.8.8 %lu/%lu %lums", (unsigned long)r.recv, (unsigned long)r.sent,
+          (unsigned long)(r.recv ? r.totalMs / r.recv : 0));
+  time_t utc;
+  uint32_t us;
+  if (dns && ntpQuery(ntpIp, utc, us)) {
+    struct tm t;
+    gmtime_r(&utc, &t);
+    addLine("6 NTP ok %02d:%02d:%02d UTC", t.tm_hour, t.tm_min, t.tm_sec);
+  } else if (ntpQuery(IPAddress(216, 239, 35, 0), utc, us)) {  // time.google.com by address
+    addLine("6 NTP ok via IP (DNS issue)");
+  } else {
+    addLine("6 NTP FAIL: no reply (UDP 123?)");
+  }
+  radioOff();
 }
 
 }  // namespace wnet
