@@ -10,9 +10,8 @@
 // Controls (on your turn):
 //   DOWN / UP (right side)   next / previous free cell in the current board
 //   BACK (top-left)          jump to the next board you may play in
-//                            (hold 1 s to pause in 1-player games)
 //   MENU (bottom-left)       place your mark
-//   all four together        quit to the main menu
+//   top two held             quit
 #include "games.h"
 #include "hw.h"
 #include "screen.h"
@@ -22,7 +21,6 @@ namespace ultimate {
 
 enum Mode : uint8_t { EASY, HARD, TWO_PLAYER };
 enum : uint8_t { EMPTY = 0, X = 1, O = 2, DRAWN = 3 };
-static const uint32_t PAUSE_HOLD_MS = 1000;
 static const uint32_t IDLE_SLEEP_MS = 600000;
 static const uint32_t CPU_MIN_MS = 900;
 
@@ -366,18 +364,6 @@ PlayResult play() {
     else if (ev & BTN_UP) stepCell(-1);
     else if (ev & BTN_BACK) {
       stepBoard();
-      if (s.mode != TWO_PLAYER) {  // hold BACK to pause
-        headline(h, sizeof(h), false);
-        render(false, h);
-        redraw = false;
-        input::refresh();
-        uint32_t t0 = millis();
-        while (input::held() & BTN_BACK) {
-          if (millis() - t0 >= PAUSE_HOLD_MS) return PLAY_PAUSED;
-          input::wait(PAUSE_HOLD_MS - (millis() - t0));
-          input::refresh();
-        }
-      }
     } else if (ev & BTN_MENU) {
       uint8_t ms[81];
       uint8_t n = moves(s.b, ms);

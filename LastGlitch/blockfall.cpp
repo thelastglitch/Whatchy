@@ -3,11 +3,11 @@
 // Controls (Watchy V3):
 //   MENU  (bottom-left)   move left
 //   DOWN  (bottom-right)  move right
-//   BACK  (top-left)      rotate; hold ~1 s to pause
+//   BACK  (top-left)      rotate
 //   UP    (top-right)     hard drop (piece drops and locks instantly)
-//   all four together     quit to the main menu
+//   top two held          quit
 //
-// All game state lives in RTC memory, so a paused game survives deep sleep.
+// All game state lives in RTC memory, so a game left alone survives deep sleep.
 #include "games.h"
 #include "hw.h"
 #include "screen.h"
@@ -21,7 +21,6 @@ static const int16_t CELL = 9;                 // 8 px block + 1 px gap
 static const int16_t BX = 6, BY = 10;          // board origin on screen
 static const int16_t PX = 108;                 // side panel x
 
-static const uint32_t PAUSE_HOLD_MS = 900;
 static const uint32_t IDLE_SLEEP_MS = 600000;   // left alone: sleep with the board on screen
 
 // Standard marathon rules: start at level 1, level up every 10 lines.
@@ -285,7 +284,6 @@ PlayResult play() {
   uint32_t lockAt = 0;          // when the grounded piece locks (0 = airborne)
   uint8_t lockResets = 0;
   int8_t lowestY = s.y;
-  bool rotHoldArmed = false;
   bool dirty = false, full = false;
 
   // Lock the piece; returns false on game over.
@@ -338,15 +336,12 @@ PlayResult play() {
     }
 
     if (input::quit()) return PLAY_QUIT;
-    if (rotHoldArmed && input::held() == BTN_BACK && input::heldFor(BTN_BACK) >= PAUSE_HOLD_MS) return PLAY_PAUSED;
 
     now = millis();
     if (now - lastInput > IDLE_SLEEP_MS) return PLAY_SLEEP;
 
     int32_t timeout = (int32_t)(nextFall - now);
     if (lockAt) timeout = min<int32_t>(timeout, (int32_t)(lockAt - now));
-    if (rotHoldArmed && input::heldFor(BTN_BACK))
-      timeout = min<int32_t>(timeout, PAUSE_HOLD_MS - input::heldFor(BTN_BACK));
     if (timeout < 0) timeout = 0;
 
     uint8_t ev = input::wait(timeout);
@@ -360,7 +355,6 @@ PlayResult play() {
       uint8_t r0 = s.rot;
       rotate();
       if (s.rot != r0) moved();
-      rotHoldArmed = true;
     }
     if (ev & BTN_UP) {  // hard drop: 2 points per row
       int8_t y0 = s.y, gy = ghostY();

@@ -2,8 +2,11 @@
 // Watchy V3.
 //
 // Watch face (time + date, updated every minute from deep sleep)
-//   MENU -> home menu: BOOKS / GAMES / SETTINGS
-// Wi-Fi only on request (set-up portal, internet time); no Bluetooth. Between inputs the ESP32-S3 light-sleeps; when idle
+//   bottom-left  -> home menu: BOOKS / GAMES / SETTINGS
+//   top-left     -> next watch mode: STOPWATCH / TIMER / ALARMS
+//   top-right    -> the last book, bottom-right -> the last game
+// Wi-Fi only on request (network search, internet time); no Bluetooth.
+// Between inputs the ESP32-S3 light-sleeps; when idle
 // it deep-sleeps with the current screen left on the e-paper (the watch face
 // wakes once a minute to update), and state is kept in RTC memory.
 //
@@ -15,6 +18,8 @@
 #include "games.h"
 #include "clock.h"
 #include "netsync.h"
+#include "alarms.h"
+#include "watchmodes.h"
 #include "esp_system.h"
 
 static const char *const REBOUND_MODES[] = {"1 PLAYER", "2 PLAYERS"};
@@ -24,6 +29,7 @@ static const char *const MANCALA_MODES[] = {"1P EASY", "1P MEDIUM", "1P HARD", "
 static const char *const ARCHERY_MODES[] = {"1 PLAYER", "2 PLAYERS"};
 static const char *const DARTS_MODES[] = {"1 PLAYER", "2 PLAYERS"};
 static const char *const ULTIMATE_MODES[] = {"1P EASY", "1P HARD", "2 PLAYERS"};
+static const char *const SUDOKU_MODES[] = {"EASY", "MEDIUM", "HARD"};
 
 static const Game GAMES[] = {
   {"Blockfall", "bf_best", nullptr,       0, blockfall::newGame, blockfall::play, blockfall::score, nullptr},
@@ -35,6 +41,7 @@ static const Game GAMES[] = {
   {"Archery",   "ar_best", ARCHERY_MODES,   2, archery::newGame,   archery::play,   archery::score,   archery::status},
   {"Darts",     "dt_best", DARTS_MODES,     2, darts::newGame,     darts::play,     darts::score,     darts::status},
   {"Ultimate",  "ut",      ULTIMATE_MODES,  3, ultimate::newGame,  ultimate::play,  ultimate::score,  ultimate::status},
+  {"Sudoku",    "sd",      SUDOKU_MODES,    3, sudoku::newGame,    sudoku::play,    sudoku::score,    sudoku::status},
 };
 static const uint8_t GAME_COUNT = sizeof(GAMES) / sizeof(GAMES[0]);
 // The e-book reader runs through the same "play" machinery as the games.
@@ -43,10 +50,10 @@ static const uint8_t BOOKS_IDX = 0xFF;
 
 static const uint32_t MENU_IDLE_MS  = 30000;   // home / games / settings menus -> watch face
 static const uint32_t MODE_IDLE_MS  = 600000;  // mode picker
-static const uint32_t PAUSE_IDLE_MS = 600000;
 static const uint32_t OVER_IDLE_MS  = 600000;
 
-enum AppState : uint8_t { ST_MENU, ST_MODE, ST_PLAY, ST_PAUSED, ST_OVER, ST_WATCH, ST_HOME, ST_SETTINGS };
+enum AppState : uint8_t { ST_MENU, ST_MODE, ST_PLAY, ST_OVER, ST_WATCH, ST_HOME, ST_SETTINGS,
+                          ST_STOPWATCH, ST_TIMER, ST_ALARMS };
 
 RTC_DATA_ATTR static AppState app = ST_WATCH;
 RTC_DATA_ATTR static uint8_t menuIdx = 0;
@@ -65,6 +72,7 @@ RTC_DATA_ATTR static bool lastGameLive = false;  // last game left unfinished (r
 static bool screenShowing = false;
 bool playEntryFull = true;
 uint8_t playWakeButtons = 0;
+bool playTimerWake = false;
 
 static const Game &G() { return gameIdx == BOOKS_IDX ? BOOKS_APP : GAMES[gameIdx]; }
 
@@ -88,7 +96,7 @@ static void goTo(AppState st) {
   screenShowing = false;
 }
 
-static bool watchAndSleep(bool forceFull = false);
+static void watchAndSleep(bool forceFull = false);
 static void startGame();
 
 // Top two buttons held: the logo, then the watch face.
@@ -119,10 +127,10 @@ static bool loadLastGame(uint8_t &idx, uint8_t &mode) {
 // ---------------------------------------------------------------- watch face
 
 // Draw the watch face (full refresh once an hour to clear ghosting) and
-// deep-sleep until the next minute, a button, or a USB plug change.
+// deep-sleep until the next minute, a button, or an alarm / timer event.
 // Returns early (instead of sleeping) if a button is pressed meanwhile, so a
 // press during a minute update is never lost.
-static bool watchAndSleep(bool forceFull) {
+static void watchAndSleep(bool forceFull) {
   bool fromMenu = app != ST_WATCH;
   app = ST_WATCH;
   input::refresh();
@@ -145,19 +153,21 @@ static bool watchAndSleep(bool forceFull) {
     drawnMinute = minuteId;
   }
   uint8_t pressed = input::poll() & ~before;
-  if (pressed) { watchKeys = pressed; return false; }  // pressed while drawing
+  if (pressed) { watchKeys = pressed; return; }  // pressed while drawing
   // wake a second after the minute changes; buttons wake us any time
-  hw::deepSleep(wclock::secondsToNextMinute() + 1, false);
+  hw::deepSleep(wclock::secondsToNextMinute() + 1);
 }
 
 // Watch-face buttons act when released:
-//   bottom-left: home menu   top-right: last book   bottom-right: last game
+//   bottom-left: home menu   top-left: stopwatch (next mode)
+//   top-right: last book     bottom-right: last game
 static void stepWatch() {
   uint8_t keys = watchKeys;
   watchKeys = 0;
   input::waitRelease(5000);
   if ((keys & BTN_TOP) == BTN_TOP) keys = 0;  // both top buttons: no action here
   if (keys & BTN_MENU) { goTo(ST_HOME); return; }
+  if (keys & BTN_BACK) { goTo(ST_STOPWATCH); return; }
   if (keys & BTN_UP) {
     gameIdx = BOOKS_IDX;
     BOOKS_APP.newGame(1);  // continue the last book (or the library)
@@ -173,7 +183,22 @@ static void stepWatch() {
     else startGame();
     return;
   }
-  watchAndSleep();  // other buttons: nothing for now
+  watchAndSleep();  // nothing to do (e.g. both top buttons)
+}
+
+// Stopwatch -> timer -> alarms -> clock, each on the top-left button.
+static void stepWatchMode() {
+  modes::Result r;
+  AppState next;
+  switch (app) {
+    case ST_STOPWATCH: r = modes::stopwatch(); next = ST_TIMER; break;
+    case ST_TIMER:     r = modes::timer();     next = ST_ALARMS; break;
+    default:           r = modes::alarmList(); next = ST_WATCH; break;
+  }
+  if (r == modes::M_QUIT) { quitToMenu(); return; }
+  if (r == modes::M_NEXT && next != ST_WATCH) { goTo(next); return; }
+  input::waitRelease(2000);
+  watchAndSleep();  // back to the clock face
 }
 
 // ----------------------------------------------------------------- menus
@@ -237,7 +262,7 @@ static void stepMenu() {
 }
 
 static void stepSettings() {
-  const uint8_t N = 8;
+  const uint8_t N = 9;
   char clockItem[20], zoneItem[24], autoItem[24];
   snprintf(clockItem, sizeof(clockItem), "CLOCK: %s", wclock::use24h() ? "24H" : "12H");
   int16_t tz = wclock::tzMinutes();
@@ -245,7 +270,8 @@ static void stepSettings() {
   int16_t at = wclock::autoSyncMinute();
   if (at < 0) snprintf(autoItem, sizeof(autoItem), "AUTO SYNC: OFF");
   else snprintf(autoItem, sizeof(autoItem), "AUTO SYNC: %02d:%02d", at / 60, at % 60);
-  const char *items[N] = {"SET TIME & DATE", clockItem, zoneItem, autoItem, "WIFI SETUP", "SYNC NOW", "WIFI TEST", "BACK"};
+  const char *items[N] = {"SET TIME & DATE", clockItem, zoneItem, autoItem, "WIFI SEARCH",
+                          "WIFI BY PHONE", "SYNC NOW", "WIFI TEST", "BACK"};
   if (settingsIdx >= N) settingsIdx = 0;
   if (!screenShowing) {
     screen::list("SETTINGS", items, N, settingsIdx, "BACK: home", "MENU: select");
@@ -275,23 +301,24 @@ static void stepSettings() {
     case 3:
       screen::editAutoSync();
       break;
-    case 4:  // Wi-Fi set-up portal, then set the clock right away (like the original)
-      if (wnet::setup()) {
+    case 4:  // scan, pick a network, type its password; then set the clock
+    case 5:  // or the set-up portal on a phone (like the original firmware)
+      if (settingsIdx == 4 ? wnet::search() : wnet::setup()) {
         bool ok = wnet::syncTime(msg, sizeof(msg));
         screen::message("SYNC TIME", ok ? "Time set:" : "Sync failed:", msg);
         input::wait(10000);
       }
       break;
-    case 5:
+    case 6:
       if (!wnet::hasCredentials()) {
-        screen::message("SYNC TIME", "No Wi-Fi saved", "use WIFI SETUP");
+        screen::message("SYNC TIME", "No Wi-Fi saved", "use WIFI SEARCH");
       } else {
         bool ok = wnet::syncTime(msg, sizeof(msg));
         screen::message("SYNC TIME", ok ? "Time set:" : "Sync failed:", msg);
       }
       input::wait(10000);
       break;
-    case 6:  // step-by-step connection test; stays on screen until a button
+    case 7:  // step-by-step connection test; stays on screen until a button
       wnet::test();
       input::wait(120000);
       break;
@@ -321,8 +348,8 @@ static void stepPlay() {
   PlayResult r = g.play();
   playEntryFull = true;
   if (r == PLAY_SLEEP) hw::deepSleep();  // app stays in ST_PLAY; screen untouched
+  if (r == PLAY_SLEEP_TICK) hw::deepSleep(wclock::secondsToNextMinute() + 1);  // reader clock
   screenShowing = false;
-  if (r == PLAY_PAUSED) { app = ST_PAUSED; return; }
   if (r == PLAY_QUIT) { quitToMenu(); return; }
   if (r == PLAY_EXIT) { goTo(gameIdx == BOOKS_IDX ? ST_HOME : ST_MENU); return; }
   char st[32];
@@ -334,21 +361,6 @@ static void stepPlay() {
   if (lastNewBest) { best = sc; saveBest(g.bestKey, sc); }
   lastBest = best;
   app = ST_OVER;
-}
-
-static void stepPaused() {
-  const Game &g = G();
-  if (!screenShowing) {
-    char st[32];
-    bool hasStatus = g.status && g.status(st, sizeof(st));
-    screen::paused(g.name, g.score(), hasStatus ? st : nullptr);
-    screenShowing = true;
-  }
-  uint8_t ev = input::wait(PAUSE_IDLE_MS);
-  if (!ev) hw::deepSleep();
-  if (input::quit()) quitToMenu();
-  else if (ev & BTN_MENU) goTo(ST_PLAY);
-  else if (ev & BTN_BACK) goTo(ST_MENU);
 }
 
 static void stepOver() {
@@ -376,10 +388,21 @@ void setup() {
   if (gameIdx != BOOKS_IDX && gameIdx >= GAME_COUNT) gameIdx = 0;
   if (menuIdx >= GAME_COUNT) menuIdx = 0;
 
-  if (hw::wokeFromTimer() || hw::wokeFromUsb()) {
-    // Minute tick: only the watch face sleeps with a timer.
-    if (app == ST_WATCH) watchAndSleep();
-    else hw::deepSleep();
+  if (hw::wokeFromTimer()) {
+    // A timer wake: an alarm / chime / end of the timer, the watch face's
+    // minute, or the reader's clock.
+    if (alarms::service(false)) {        // an alarm screen was shown and dismissed
+      drawnMinute = -1;
+      watchAndSleep(true);               // returns only if a button is pressed meanwhile
+    } else if (app == ST_WATCH) {
+      watchAndSleep();
+    } else if (app == ST_PLAY && gameIdx == BOOKS_IDX && books::sleepingOnPage()) {
+      playEntryFull = false;             // redraw the page with the new time, then sleep
+      playTimerWake = true;
+      screenShowing = true;
+    } else {
+      hw::deepSleep();                   // not for this screen: back to sleep
+    }
   } else if (hw::wokeFromButton()) {
     // The e-paper still shows the screen we slept on; act on the button.
     if (G().modeCount && modeIdx >= G().modeCount) modeIdx = 0;
@@ -414,6 +437,7 @@ void setup() {
       case ESP_RST_WDT:      why = "RESET: WDT"; break;
       default: break;
     }
+    if (!why && !wclock::crystalOk()) why = "NO 32K CRYSTAL: CLOCK DRIFTS";
     if (why) screen::bootNote(why);
     hw::sleepMs(why ? 4000 : 1200);
     // Always land on the watch face; if the time was lost it says
@@ -431,7 +455,9 @@ void setup() {
       case ST_MENU:     stepMenu();     break;
       case ST_MODE:     stepMode();     break;
       case ST_PLAY:     stepPlay();     break;
-      case ST_PAUSED:   stepPaused();   break;
+      case ST_STOPWATCH:
+      case ST_TIMER:
+      case ST_ALARMS:   stepWatchMode(); break;
       case ST_OVER:     stepOver();     break;
     }
   }

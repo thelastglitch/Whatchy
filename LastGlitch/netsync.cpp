@@ -2,6 +2,7 @@
 #include "hw.h"
 #include "screen.h"
 #include "clock.h"
+#include "alarms.h"
 #include <WiFi.h>
 #include <WiFiManager.h>
 #include <esp_wifi.h>
@@ -93,6 +94,238 @@ bool setup() {
   return ok;
 }
 
+// ------------------------------------------------------------ search
+
+struct Net { char ssid[33]; int8_t rssi; bool open; };
+static const uint8_t MAX_NETS = 16;
+
+// Scan and keep each network name once (strongest signal), strongest first.
+static uint8_t scan(Net *nets) {
+  panel("WIFI SEARCH", "Searching...", nullptr, nullptr, nullptr, nullptr);
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(false, false);
+  int16_t n = WiFi.scanNetworks();
+  uint8_t count = 0;
+  for (int16_t i = 0; i < n; i++) {
+    String name = WiFi.SSID(i);
+    if (!name.length()) continue;  // hidden network
+    int8_t rssi = WiFi.RSSI(i);
+    bool open = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    int8_t found = -1;
+    for (uint8_t k = 0; k < count; k++)
+      if (!strcmp(nets[k].ssid, name.c_str())) found = k;
+    if (found >= 0) {
+      if (rssi > nets[found].rssi) nets[found].rssi = rssi;
+      continue;
+    }
+    if (count >= MAX_NETS) {  // full: replace the weakest if this one is stronger
+      uint8_t w = 0;
+      for (uint8_t k = 1; k < count; k++) if (nets[k].rssi < nets[w].rssi) w = k;
+      if (rssi <= nets[w].rssi) continue;
+      found = w;
+    } else {
+      found = count++;
+    }
+    snprintf(nets[found].ssid, sizeof(nets[found].ssid), "%s", name.c_str());
+    nets[found].rssi = rssi;
+    nets[found].open = open;
+  }
+  WiFi.scanDelete();
+  radioOff();
+  for (uint8_t i = 1; i < count; i++)  // strongest first
+    for (uint8_t j = i; j > 0 && nets[j].rssi > nets[j - 1].rssi; j--) {
+      Net t = nets[j]; nets[j] = nets[j - 1]; nets[j - 1] = t;
+    }
+  return count;
+}
+
+static void bars(int16_t x, int16_t y, int8_t rssi, uint16_t c) {  // 4 bars, bottom at y
+  uint8_t lit = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
+  for (uint8_t i = 0; i < 4; i++) {
+    int16_t h = 3 + i * 3;
+    if (i < lit) display.fillRect(x + i * 4, y - h, 3, h, c);
+    else display.drawFastHLine(x + i * 4, y - 1, 3, c);
+  }
+}
+
+static void lockIcon(int16_t x, int16_t y, uint16_t c) {  // 7x9, top-left at x,y
+  display.drawRoundRect(x + 1, y, 5, 6, 2, c);
+  display.fillRect(x, y + 4, 7, 5, c);
+}
+
+// Network list; the last row scans again. Returns the index, n for rescan,
+// or -1 to cancel.
+static int16_t pickNetwork(const Net *nets, uint8_t n, const char *saved) {
+  uint8_t sel = 0;
+  const uint8_t rows = n + 1, VISIBLE = 5;
+  for (;;) {
+    display.fillScreen(GxEPD_WHITE);
+    display.fillRect(0, 0, DISPLAY_WIDTH, 26, GxEPD_BLACK);
+    screen::centered(n ? "WIFI NETWORKS" : "NO NETWORKS", 18, &FreeMonoBold9pt7b, GxEPD_WHITE);
+    uint8_t first = sel >= VISIBLE ? sel - VISIBLE + 1 : 0;
+    for (uint8_t r = 0; r < VISIBLE && first + r < rows; r++) {
+      uint8_t i = first + r;
+      int16_t y = 30 + r * 28;
+      bool s = i == sel;
+      uint16_t fg = s ? GxEPD_WHITE : GxEPD_BLACK;
+      if (s) display.fillRoundRect(2, y, 190, 25, 5, GxEPD_BLACK);
+      else display.drawRoundRect(2, y, 190, 25, 5, GxEPD_BLACK);
+      display.setFont(&FreeMonoBold9pt7b);
+      display.setTextColor(fg);
+      display.setCursor(8, y + 17);
+      if (i == n) { display.print("SEARCH AGAIN"); continue; }
+      char name[16];
+      bool isSaved = saved[0] && !strcmp(saved, nets[i].ssid);
+      snprintf(name, sizeof(name), "%s%.12s", isSaved ? "*" : "", nets[i].ssid);
+      if (strlen(nets[i].ssid) > 12) strcat(name, ".");
+      display.print(name);
+      if (!nets[i].open) lockIcon(158, y + 8, fg);
+      bars(170, y + 19, nets[i].rssi, fg);
+    }
+    if (rows > VISIBLE) {  // scrollbar
+      int16_t th = VISIBLE * 28 - 3, thumb = max<int16_t>(10, th * VISIBLE / rows);
+      int16_t ty = 30 + (int32_t)(th - thumb) * first / (rows - VISIBLE);
+      display.fillRect(195, ty, 3, thumb, GxEPD_BLACK);
+    }
+    display.drawFastHLine(0, 172, DISPLAY_WIDTH, GxEPD_BLACK);
+    smallText(4, 178, "UP/DOWN choose   MENU join");
+    smallText(4, 189, "BACK cancel   * = saved");
+    screen::show(false);
+    uint8_t ev = input::wait(120000);
+    if (!ev || (ev & BTN_BACK)) return -1;
+    if (ev & BTN_UP) sel = (sel + rows - 1) % rows;
+    if (ev & BTN_DOWN) sel = (sel + 1) % rows;
+    if (ev & BTN_MENU) return sel;
+  }
+}
+
+// On-screen keyboard: a 12 x 8 grid of every printable character plus OK.
+//   DOWN / UP: next / previous key (hold: a row down / up)
+//   MENU: type the key (OK = done)   BACK: delete (when empty: cancel)
+static const char KEYS[] =
+    "abcdefghijkl" "mnopqrstuvwx" "yz0123456789"
+    "ABCDEFGHIJKL" "MNOPQRSTUVWX" "YZ!@#$%&*-_."
+    " \"'()+,/:;<=" ">?[\\]^`{|}~";        // + the OK key at the end
+static const uint8_t NKEYS = sizeof(KEYS) - 1 + 1;  // 95 characters + OK
+static const uint8_t KEY_OK = NKEYS - 1, KCOLS = 12;
+
+static bool typePassword(const char *ssid, char *pass, size_t n) {
+  uint8_t k = 0;
+  size_t len = strlen(pass);
+  for (;;) {
+    display.fillScreen(GxEPD_WHITE);
+    display.fillRect(0, 0, DISPLAY_WIDTH, 16, GxEPD_BLACK);
+    char t[34];
+    snprintf(t, sizeof(t), "PASSWORD: %.20s", ssid);
+    display.setFont(nullptr);
+    display.setTextSize(1);
+    display.setTextColor(GxEPD_WHITE);
+    display.setCursor(4, 4);
+    display.print(t);
+    // typed text (the end of it if long) with a cursor
+    const char *tail = len > 16 ? pass + len - 16 : pass;
+    display.setFont(&FreeMonoBold9pt7b);
+    display.setTextColor(GxEPD_BLACK);
+    display.setCursor(4, 34);
+    display.print(tail);
+    display.fillRect(4 + strlen(tail) * 11, 36, 10, 2, GxEPD_BLACK);
+    display.drawFastHLine(0, 42, DISPLAY_WIDTH, GxEPD_BLACK);
+    // keys
+    for (uint8_t i = 0; i < NKEYS; i++) {
+      int16_t x = 4 + (i % KCOLS) * 16, y = 46 + (i / KCOLS) * 16;
+      bool s = i == k;
+      if (s) display.fillRect(x, y, 16, 16, GxEPD_BLACK);
+      display.setFont(nullptr);
+      display.setTextSize(1);
+      display.setTextColor(s ? GxEPD_WHITE : GxEPD_BLACK);
+      if (i == KEY_OK) { display.setCursor(x + 2, y + 4); display.print("OK"); }
+      else if (KEYS[i] == ' ') { display.setCursor(x + 2, y + 4); display.print("SP"); }
+      else {
+        display.setTextSize(2);
+        display.setCursor(x + 3, y + 1);
+        display.print(KEYS[i]);
+      }
+    }
+    display.drawRect(4 + (KEY_OK % KCOLS) * 16, 46 + (KEY_OK / KCOLS) * 16, 16, 16, GxEPD_BLACK);
+    display.drawFastHLine(0, 176, DISPLAY_WIDTH, GxEPD_BLACK);
+    smallText(2, 180, "UP/DN key (hold: row) MENU type");
+    smallText(2, 191, len ? "BACK delete     OK key: join" : "BACK cancel     OK key: join");
+    screen::show(false);
+
+    input::refresh();
+    uint8_t h = input::held();
+    if ((h == BTN_UP || h == BTN_DOWN) && input::heldFor(h) >= 400) {  // a row at a time
+      k = (k + (h == BTN_DOWN ? KCOLS : NKEYS - KCOLS)) % NKEYS;
+      continue;
+    }
+    uint8_t ev = input::wait(180000);
+    if (!ev) return false;
+    if (ev & BTN_DOWN) k = (k + 1) % NKEYS;
+    if (ev & BTN_UP) k = (k + NKEYS - 1) % NKEYS;
+    if (ev & BTN_BACK) {
+      if (!len) return false;
+      pass[--len] = 0;
+    }
+    if (ev & BTN_MENU) {
+      if (k == KEY_OK) return true;
+      if (len + 1 < n) { pass[len++] = KEYS[k]; pass[len] = 0; }
+    }
+  }
+}
+
+// Joins ssid (pass == nullptr: the saved password). The network is saved
+// when it works.
+static wl_status_t join(const char *ssid, const char *pass) {
+  panel("WIFI SEARCH", "Connecting to", ssid, nullptr, nullptr, nullptr);
+  WiFi.persistent(true);
+  WiFi.mode(WIFI_STA);
+  if (pass) WiFi.begin(ssid, pass[0] ? pass : nullptr);
+  else WiFi.begin();
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) delay(100);
+  return WiFi.status();
+}
+
+static const char *statusName(wl_status_t s);
+
+bool search() {
+  static Net nets[MAX_NETS];
+  char saved[34];
+  savedSsid(saved, sizeof(saved));
+  uint8_t n = scan(nets);
+  for (;;) {
+    int16_t i = pickNetwork(nets, n, saved);
+    if (i < 0) { input::waitRelease(2000); return false; }
+    if (i == n) { n = scan(nets); continue; }
+    const Net &net = nets[i];
+    wl_status_t st = WL_DISCONNECTED;
+    static char pass[64];
+    pass[0] = 0;
+    // the saved network: try its saved password first
+    if (!strcmp(saved, net.ssid)) st = join(net.ssid, nullptr);
+    while (st != WL_CONNECTED) {
+      if (!net.open) {
+        if (!typePassword(net.ssid, pass, sizeof(pass))) break;
+      }
+      st = join(net.ssid, net.open ? "" : pass);
+      if (st == WL_CONNECTED) break;
+      radioOff();
+      panel("WIFI SEARCH", "Could not join", net.ssid, statusName(st), nullptr, "Press a button");
+      input::wait(30000);
+      if (net.open) break;  // nothing to retype
+    }
+    if (st == WL_CONNECTED) {
+      char ip[24];
+      snprintf(ip, sizeof(ip), "%s", WiFi.localIP().toString().c_str());
+      radioOff();
+      panel("WIFI SEARCH", "Connected!", net.ssid, ip, nullptr, "Saved. Syncing the time next...");
+      hw::sleepMs(1500);
+      return true;
+    }
+    radioOff();
+  }
+}
+
 // ------------------------------------------------------------ connect
 
 // Joins the saved network. Returns the final WiFi status.
@@ -169,6 +402,7 @@ bool syncTime(char *msg, size_t n, bool quiet) {
   struct timeval tv = {utc + (time_t)wclock::tzMinutes() * 60, (suseconds_t)us};
   int64_t errMs = ((int64_t)before.tv_sec - tv.tv_sec) * 1000 + ((int64_t)before.tv_usec - tv.tv_usec) / 1000;
   settimeofday(&tv, nullptr);
+  alarms::replan();
   if (errMs > 2000000000LL) errMs = 2000000000LL;    // clock was wildly off (e.g. never set)
   if (errMs < -2000000000LL) errMs = -2000000000LL;
   wclock::recordSync(tv.tv_sec, (int32_t)errMs, true);

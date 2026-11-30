@@ -1,5 +1,6 @@
 #include "clock.h"
 #include "hw.h"
+#include "alarms.h"
 #include <Preferences.h>
 #include <sys/time.h>
 #include "soc/rtc.h"
@@ -52,6 +53,7 @@ void set(const struct tm &in) {
   t.tm_isdst = 0;
   struct timeval tv = {mktime(&t), 0};
   settimeofday(&tv, nullptr);
+  alarms::replan();
 }
 
 bool use24h() {
@@ -133,6 +135,7 @@ void changeTimeZone(int16_t m) {
   tv.tv_sec += (time_t)(m - old) * 60;
   settimeofday(&tv, nullptr);
   setTzMinutes(m);
+  alarms::replan();
 }
 
 void recordSync(int64_t when, int32_t errorMs, bool ok) {

@@ -10,8 +10,7 @@
 // Controls:
 //   tilt the watch       roll the ball
 //   MENU (bottom-left)   start the level / set the current tilt as "level"
-//   BACK (top-left)      hold 1 s to pause (press on the intro)
-//   all four together    quit to the main menu
+//   top two held         quit
 #include "games.h"
 #include "hw.h"
 #include "screen.h"
@@ -35,7 +34,6 @@ static const int16_t DEADZONE = 20;    // mg
 static const float DRAG = 0.55f;       // 1/s
 static const float MAX_V = 115;        // px/s
 
-static const uint32_t PAUSE_HOLD_MS = 1000;
 static const uint32_t IDLE_SLEEP_MS = 600000;
 static const uint32_t HAPTIC_SYNC_MS = 120;  // gem tick: this long into the refresh
 static const uint16_t GEM_TICK_MS = 20;      // short buzz when a diamond is collected
@@ -381,13 +379,12 @@ PlayResult play() {
       render();
       snprintf(a, sizeof(a), "LEVEL %u", s.level);
       snprintf(b, sizeof(b), "%u gems  %u pits", s.gemCount, s.pitCount);
-      overlay(a, b, "MENU: start", "hold BACK: pause");
+      overlay(a, b, "MENU: start", "top two held: quit");
       screen::show(full);
       full = false;
       uint8_t ev = waitKey();
       if (!ev) return leave(PLAY_SLEEP);
       if (ev == BTN_ALL) return leave(PLAY_QUIT);
-      if (ev & BTN_BACK) return leave(PLAY_PAUSED);
       if (ev & BTN_MENU) {
         accel::averageTilt(s.neutralX, s.neutralY);
         resetBall();
@@ -409,7 +406,6 @@ PlayResult play() {
       uint8_t ev = waitKey();
       if (!ev) return leave(PLAY_SLEEP);
       if (ev == BTN_ALL) return leave(PLAY_QUIT);
-      if (ev & BTN_BACK) return leave(PLAY_PAUSED);
       if (ev & BTN_MENU) startLevel(s.level + 1);
       continue;
     }
@@ -420,7 +416,6 @@ PlayResult play() {
     activeTiltY = tiltY = 0;
     pendingEvent = EV_NONE;
     queuedTick = frameTick = 0;
-    uint32_t backStart = 0;
     displayBusySampler = stepPhysics;
     showFrame(full);
     full = false;
@@ -432,10 +427,6 @@ PlayResult play() {
       uint32_t now = millis();
       if (btn) lastActive = now;
       if (input::quit()) return leave(PLAY_QUIT);
-      if (btn == BTN_BACK) {
-        if (!backStart) backStart = now;
-        else if (now - backStart >= PAUSE_HOLD_MS) return leave(PLAY_PAUSED);
-      } else backStart = 0;
       if (btn == BTN_MENU) { accel::averageTilt(s.neutralX, s.neutralY); lastRead = 0; }
       if (now - lastActive > IDLE_SLEEP_MS) return leave(PLAY_SLEEP);
 

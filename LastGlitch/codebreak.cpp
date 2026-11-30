@@ -13,8 +13,8 @@
 // Controls:
 //   UP (top-right) / DOWN (bottom-right)   change digit (hold to repeat)
 //   MENU (bottom-left)                     next position; on OK: submit
-//   BACK (top-left)                        previous position; hold 1 s to pause
-//   all four together                      quit to the main menu
+//   BACK (top-left)                        previous position
+//   top two held                           quit
 #include "games.h"
 #include "hw.h"
 #include "screen.h"
@@ -32,7 +32,6 @@ static const uint8_t MAX_TRIES = 12;
 static const uint8_t OK_POS = 4;  // cursor position of the OK button
 static const uint8_t EMPTY = 0xFF;  // an input box with no digit yet
 
-static const uint32_t PAUSE_HOLD_MS = 1000;
 static const uint32_t REPEAT_DELAY_MS = 450;
 
 struct State {
@@ -262,7 +261,6 @@ static void submit() {
 PlayResult play() {
   if (s.over) return PLAY_OVER;
   render(playEntryFull);
-  bool backArmed = false;
   bool dirty = false;
 
   for (;;) {
@@ -279,9 +277,6 @@ PlayResult play() {
     if (input::quit()) return PLAY_QUIT;
 
     // No idle sleep in this game: it waits (in light sleep) as long as needed.
-    uint32_t now = millis();
-    if (backArmed && input::held() == BTN_BACK && input::heldFor(BTN_BACK) >= PAUSE_HOLD_MS)
-      return PLAY_PAUSED;
 
     // hold UP/DOWN to auto-repeat
     uint8_t h = input::held();
@@ -292,10 +287,6 @@ PlayResult play() {
     }
 
     uint32_t timeout = WAIT_FOREVER;
-    if (backArmed && input::heldFor(BTN_BACK)) {
-      uint32_t hf = input::heldFor(BTN_BACK);
-      timeout = hf >= PAUSE_HOLD_MS ? 0 : PAUSE_HOLD_MS - hf;
-    }
     if (h == BTN_UP || h == BTN_DOWN) {
       uint32_t hf = input::heldFor(h);
       timeout = min<uint32_t>(timeout, hf >= REPEAT_DELAY_MS ? 0 : REPEAT_DELAY_MS - hf);
@@ -307,10 +298,7 @@ PlayResult play() {
 
     if (ev & BTN_UP) { stepDigit(1); dirty = true; }
     if (ev & BTN_DOWN) { stepDigit(-1); dirty = true; }
-    if (ev & BTN_BACK) {
-      backArmed = true;
-      if (s.cursor > 0) { s.cursor--; dirty = true; }
-    }
+    if ((ev & BTN_BACK) && s.cursor > 0) { s.cursor--; dirty = true; }
     if (ev & BTN_MENU) {
       if (s.cursor == OK_POS) {
         if (allFilled()) submit();

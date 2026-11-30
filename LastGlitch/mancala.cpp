@@ -13,9 +13,9 @@
 //
 // Controls (on your turn):
 //   Bottom player: DOWN (bottom-right) next hole, MENU (bottom-left) sow
-//                  (1P: UP also steps back; hold BACK 1 s to pause)
+//                  (1P: UP also steps back)
 //   Top player:    UP (top-right) next hole, BACK (top-left) sow
-//   all four together: quit to the main menu
+//   top two held:  quit
 #include "games.h"
 #include "hw.h"
 #include "screen.h"
@@ -30,7 +30,6 @@ static const uint8_t BOT_STORE = 6, TOP_STORE = 13;
 enum Mode : uint8_t { EASY, MEDIUM, HARD, TWO_PLAYER };
 static const uint8_t DEPTH[3] = {1, 4, 9};
 static const uint32_t NODE_BUDGET = 300000;
-static const uint32_t PAUSE_HOLD_MS = 1000;
 static const uint32_t IDLE_SLEEP_MS = 600000;
 static const uint32_t CPU_SHOW_MS = 900;   // let you see the watch's move
 static const uint32_t CPU_WAIT_MS = 1200;  // pause before the watch starts its move
@@ -463,16 +462,7 @@ PlayResult play() {
     if (!ev) return PLAY_SLEEP;
     if (input::quit()) return PLAY_QUIT;
 
-    if (s.mode != TWO_PLAYER && (ev & BTN_BACK)) {  // 1P: hold BACK to pause
-      uint32_t t0 = millis();
-      while (input::held() & BTN_BACK) {
-        if (millis() - t0 >= PAUSE_HOLD_MS) return PLAY_PAUSED;
-        input::wait(PAUSE_HOLD_MS - (millis() - t0));
-        if (input::quit()) return PLAY_QUIT;
-        input::refresh();
-      }
-      continue;
-    }
+    if (s.mode != TWO_PLAYER && (ev & BTN_BACK)) continue;  // 1P: BACK is not used
 
     uint8_t nextBtn = side == 0 ? BTN_DOWN : BTN_UP;
     uint8_t sowBtn = side == 0 ? BTN_MENU : BTN_BACK;

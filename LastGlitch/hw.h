@@ -1,7 +1,7 @@
 // Low-power hardware layer: buttons, sleep, battery, vibration.
 //
 // Power model:
-//  - CPU runs at 80 MHz; WiFi and Bluetooth are never started.
+//  - CPU runs at 80 MHz; Wi-Fi only runs on request; no Bluetooth.
 //  - While waiting for input (and while the e-paper refreshes) the chip is in
 //    light sleep, woken by a button edge or a timer.
 //  - After an idle timeout the chip enters deep sleep; any button wakes it and
@@ -26,8 +26,7 @@ static const uint32_t WAIT_FOREVER = 0xFFFFFFFFu;
 namespace hw {
   void begin();                 // call first in setup()
   bool wokeFromButton();        // true if this boot is a deep-sleep wake by button
-  bool wokeFromUsb();           // true if woken by USB being plugged in or out
-  bool wokeFromTimer();         // periodic menu re-check of battery/USB
+  bool wokeFromTimer();         // a deep-sleep wake by timer (minute tick or an event)
   bool usbPlugged();
   bool charging();              // USB present and the charger reports charging
   uint8_t powerState();         // bit0 USB present, bit1 charging
@@ -45,9 +44,9 @@ namespace hw {
   // Enter light sleep with the wake sources already configured. If the chip
   // refuses (rare), fall back to an idle FreeRTOS wait so we never spin.
   void lightSleep(uint32_t fallbackMs);
-  // timerSec: also wake after this many seconds (0 = buttons only);
-  // usbWake: also wake when USB is plugged in or pulled out.
-  [[noreturn]] void deepSleep(uint32_t timerSec = 0, bool usbWake = false);
+  // timerSec: also wake after this many seconds (0 = buttons only). The next
+  // alarm / chime / timer end is always added as a wake time.
+  [[noreturn]] void deepSleep(uint32_t timerSec = 0);
 }
 
 namespace input {

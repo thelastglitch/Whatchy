@@ -15,8 +15,7 @@
 // Controls:
 //   tilt the watch       move the aim
 //   MENU (bottom-left)   start / next arrow / set the current tilt as "level"
-//   BACK (top-left)      hold 1 s to pause
-//   all four together    quit to the main menu
+//   top two held         quit
 #include "games.h"
 #include "hw.h"
 #include "screen.h"
@@ -47,7 +46,6 @@ static const uint32_t COUNTDOWN_MS = 10000;
 static const uint32_t RESULT_DELAY_MS = 1500;  // look at the hit before the score box
 static const float WIND_PX = 6.0f;      // arrow drift in px per unit of wind
 static const uint8_t MAX_WIND_TENTHS = 70;  // wind speed range 0.0 - 7.0
-static const uint32_t PAUSE_HOLD_MS = 1000;
 static const uint32_t IDLE_SLEEP_MS = 600000;
 
 enum Phase : uint8_t { INTRO, AIM, RESULT, FINAL };
@@ -437,7 +435,6 @@ PlayResult play() {
       if (!ev) return leave(PLAY_SLEEP);
       if (ev == BTN_ALL) return leave(PLAY_QUIT);
       if (s.phase == FINAL) { s.over = true; return leave(PLAY_OVER); }
-      if (ev & BTN_BACK) return leave(PLAY_PAUSED);
       if (ev & BTN_MENU) {
         if (s.phase == RESULT) newArrow();
         accel::averageTilt(s.neutralX, s.neutralY);
@@ -449,7 +446,6 @@ PlayResult play() {
     // ---- aiming ----
     physLast = lastRead = millis();
     tiltX = tiltY = 0;
-    uint32_t backStart = 0;
     displayBusySampler = stepPhysics;
     render(true, (s.left + 999) / 1000);
     screen::show(full);
@@ -458,12 +454,7 @@ PlayResult play() {
     for (;;) {
       stepPhysics();
       uint8_t btn = input::poll();
-      uint32_t now = millis();
       if (input::quit()) return leave(PLAY_QUIT);
-      if (btn == BTN_BACK) {
-        if (!backStart) backStart = now;
-        else if (now - backStart >= PAUSE_HOLD_MS) return leave(PLAY_PAUSED);
-      } else backStart = 0;
       if (btn == BTN_MENU) { accel::averageTilt(s.neutralX, s.neutralY); lastRead = 0; }
 
       if (s.left == 0) {  // release!

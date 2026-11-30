@@ -7,8 +7,7 @@
 // Controls:
 //   tilt the watch                 roll the marble
 //   MENU (bottom-left)             start level / set the current tilt as "level"
-//   BACK (top-left)                hold 1 s to pause (press on the intro)
-//   all four together              quit to the main menu
+//   top two held                   quit
 //
 // Accelerometer axes: X runs along the screen's vertical, Y along its
 // horizontal (from the Watchy library; signs confirmed on a V3, see below).
@@ -45,7 +44,6 @@ static const float HAPTIC_MIN_V = 18;      // px/s into the wall; softer hits ar
 static const uint8_t HAPTIC_MIN_MS = 8, HAPTIC_MAX_MS = 28;
 static const uint32_t HAPTIC_GAP_MS = 70;  // no ticks closer together than this
 
-static const uint32_t PAUSE_HOLD_MS = 1000;
 static const uint32_t IDLE_SLEEP_MS = 600000;
 
 enum Phase : uint8_t { INTRO, PLAY, DONE, ALL_DONE };
@@ -521,12 +519,11 @@ PlayResult play() {
       uint32_t best = bestTime(s.level);
       if (best) { char t[12]; fmtTime(t, sizeof(t), best); snprintf(b, sizeof(b), "BEST %s", t); }
       else snprintf(b, sizeof(b), "%ux%u, %u pits", s.n, s.n, s.pitCount);
-      overlay(a, b, "MENU: start", "hold BACK: pause");
+      overlay(a, b, "MENU: start", "top two held: quit");
       screen::show(false);
       uint8_t ev = waitKey();
       if (!ev) return leave(PLAY_SLEEP);
       if (ev == BTN_ALL) return leave(PLAY_QUIT);
-      if (ev & BTN_BACK) return leave(PLAY_PAUSED);
       if (ev & BTN_MENU) {
         captureNeutral();
         resetBall();
@@ -567,7 +564,6 @@ PlayResult play() {
     activeTiltY = tiltY = 0;
     pendingEvent = EV_NONE;
     queuedTickMs = 0;
-    uint32_t backStart = 0;
     displayBusySampler = stepPhysics;
     showFrame(full);
     full = false;
@@ -579,10 +575,6 @@ PlayResult play() {
       uint32_t now = millis();
       if (btn) lastActive = now;
       if (input::quit()) return leave(PLAY_QUIT);
-      if (btn == BTN_BACK) {
-        if (!backStart) backStart = now;
-        else if (now - backStart >= PAUSE_HOLD_MS) return leave(PLAY_PAUSED);
-      } else backStart = 0;
       if (btn == BTN_MENU) { captureNeutral(); lastRead = 0; }
       if (now - lastActive > IDLE_SLEEP_MS) return leave(PLAY_SLEEP);
 

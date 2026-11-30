@@ -9,8 +9,7 @@
 // A game is 3 rounds of 3 darts; in 2 PLAYERS mode the players alternate
 // rounds. The markers get faster each round.
 //
-// Controls: MENU (bottom-left) stop the marker; hold BACK 1 s to pause;
-//           all four together to quit.
+// Controls: MENU (bottom-left) stop the marker; top two held: quit.
 #include "games.h"
 #include "hw.h"
 #include "screen.h"
@@ -35,7 +34,6 @@ static const int16_t OVERSHOOT = 14;
 static const int16_t X_MIN = CX - R_DOUBLE_OUT - OVERSHOOT, X_MAX = CX + R_DOUBLE_OUT + OVERSHOOT;
 static const int16_t Y_MIN = max<int16_t>(BAR_H + 4, CY - R_DOUBLE_OUT - OVERSHOOT);
 static const int16_t Y_MAX = min<int16_t>(DISPLAY_HEIGHT - 12, CY + R_DOUBLE_OUT + OVERSHOOT);
-static const uint32_t PAUSE_HOLD_MS = 1000;
 static const uint32_t IDLE_SLEEP_MS = 600000;
 static const uint32_t LAND_SHOW_MS = 1200;
 
@@ -301,7 +299,7 @@ static void sampleButtons() {
 // Runs one sliding marker until MENU is pressed. Returns the position shown
 // on screen at that moment (what the player saw), or -1 to leave play().
 static int16_t slide(bool vertical, PlayResult &leaveWith) {
-  uint32_t t0 = millis(), phaseMs = esp_random() % 4000, backStart = 0, lastPress = millis();
+  uint32_t t0 = millis(), phaseMs = esp_random() % 4000, lastPress = millis();
   int16_t shown = -1;
   int16_t trail[2] = {0, 0};
   uint8_t trailN = 0;
@@ -315,10 +313,6 @@ static int16_t slide(bool vertical, PlayResult &leaveWith) {
     uint32_t now = millis();
     if (lastBtns) lastPress = now;
     if (input::quit()) { leaveWith = PLAY_QUIT; break; }
-    if (lastBtns == BTN_BACK) {
-      if (!backStart) backStart = now;
-      else if (now - backStart >= PAUSE_HOLD_MS) { leaveWith = PLAY_PAUSED; break; }
-    } else backStart = 0;
     if (now - lastPress > IDLE_SLEEP_MS) { leaveWith = PLAY_SLEEP; break; }
     if (menuLatched && shown >= 0) { displayBusySampler = nullptr; return shown; }
 
@@ -402,7 +396,6 @@ PlayResult play() {
       if (!ev) return PLAY_SLEEP;
       if (ev == BTN_ALL) return PLAY_QUIT;
       if (s.phase == FINAL) { s.over = true; return PLAY_OVER; }
-      if (ev & BTN_BACK) return PLAY_PAUSED;
       if (ev & BTN_MENU) {
         if (s.phase == TURN_END) {
           // next turn: other player in 2P (round advances after both threw)
@@ -416,7 +409,7 @@ PlayResult play() {
       continue;
     }
 
-    PlayResult r = PLAY_PAUSED;
+    PlayResult r = PLAY_SLEEP;
     if (s.phase == SLIDE_X) {
       int16_t x = slide(false, r);
       if (x < 0) return r;

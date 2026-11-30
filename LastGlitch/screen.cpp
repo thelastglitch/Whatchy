@@ -10,7 +10,19 @@ extern bool displayFullInit;  // Display.cpp (RTC memory): true until the first 
 static const uint16_t BLACK = GxEPD_BLACK;
 static const uint16_t WHITE = GxEPD_WHITE;
 
+// GxEPD2_BW keeps its frame buffer private; this standard explicit-
+// instantiation idiom gives read/write access to it without touching the
+// library (used to save and restore a screen around an alarm).
+typedef GxEPD2_BW<WatchyDisplay, WatchyDisplay::HEIGHT> DisplayT;
+typedef uint8_t (DisplayT::*BufPtr)[screen::FRAME_BYTES];
+struct BufTag { friend BufPtr bufMember(BufTag); };
+template <BufPtr M> struct BufRob { friend BufPtr bufMember(BufTag) { return M; } };
+template struct BufRob<&DisplayT::_buffer>;
+
 namespace screen {
+
+void saveFrame(uint8_t *dst) { memcpy(dst, display.*bufMember(BufTag()), FRAME_BYTES); }
+void restoreFrame(const uint8_t *src) { memcpy(display.*bufMember(BufTag()), src, FRAME_BYTES); }
 
 void begin() {
   display.init(0, displayFullInit, 2, true);
@@ -178,7 +190,6 @@ void menu(const char *const *items, uint8_t count, uint8_t selected, const uint3
     int16_t thumbY = ty + (int32_t)(th - thumbH) * first / (count - shown);
     display.fillRoundRect(tx, thumbY, 3, thumbH, 1, BLACK);
   }
-  if (count < VISIBLE) smallText(16, top + count * rowH + 8, "more games soon...");
 
   // Battery: large icon with fill level, percentage, and USB/charging state.
   display.drawFastHLine(0, 170, DISPLAY_WIDTH, BLACK);
@@ -275,23 +286,6 @@ void modeSelect(const char *game, const char *const *modes, uint8_t count, uint8
   display.drawFastHLine(0, 180, DISPLAY_WIDTH, BLACK);
   smallText(4, 187, leftHint);
   smallText(DISPLAY_WIDTH - 4 - (int16_t)strlen(rightHint) * 6, 187, rightHint);
-  show();
-}
-
-void paused(const char *game, uint32_t score, const char *status) {
-  char buf[24];
-  display.fillScreen(WHITE);
-  display.drawRect(4, 4, 192, 192, BLACK);
-  display.drawRect(6, 6, 188, 188, BLACK);
-  centered("PAUSED", 72, &FreeSansBold18pt7b);
-  centered(game, 102, &FreeMonoBold9pt7b);
-  if (status) centered(status, 126, &FreeMonoBold9pt7b);
-  else {
-    snprintf(buf, sizeof(buf), "SCORE %lu", (unsigned long)score);
-    centered(buf, 126, &FreeMonoBold9pt7b);
-  }
-  smallText(36, 156, "MENU   resume");
-  smallText(36, 170, "BACK   quit to menu");
   show();
 }
 

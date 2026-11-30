@@ -1,5 +1,6 @@
 #include "hw.h"
 #include "screen.h"
+#include "alarms.h"
 #include <Wire.h>
 #include "esp_sleep.h"
 #include "driver/gpio.h"
@@ -65,7 +66,6 @@ void begin() {
 }
 
 bool wokeFromButton() { return wakeCause == ESP_SLEEP_WAKEUP_EXT1; }
-bool wokeFromUsb() { return wakeCause == ESP_SLEEP_WAKEUP_EXT0; }
 bool usbPlugged() { return digitalRead(USB_DET_PIN) == HIGH; }
 bool charging() { return usbPlugged() && digitalRead(CHRG_STATUS_PIN) == LOW; }
 bool wokeFromTimer() { return wakeCause == ESP_SLEEP_WAKEUP_TIMER; }
@@ -145,7 +145,7 @@ void sleepMs(uint32_t ms) {
   lightSleep(ms);
 }
 
-void deepSleep(uint32_t timerSec, bool usbWake) {
+void deepSleep(uint32_t timerSec) {
   // ext1 wakes on "any low", so wait until every button is released first
   // (give up after 3 s and just leave a stuck button out of the wake mask).
   uint64_t wakeMask = BTN_WAKE_MASK;
@@ -163,9 +163,12 @@ void deepSleep(uint32_t timerSec, bool usbWake) {
   display.hibernate();
   digitalWrite(VIB_MOTOR_PIN, LOW);
 
+  // also wake for the next alarm / hourly chime / end of the timer
+  uint32_t ev = alarms::secondsToNext();
+  if (ev && (!timerSec || ev < timerSec)) timerSec = ev;
+
   esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
   esp_sleep_enable_ext1_wakeup(wakeMask, ESP_EXT1_WAKEUP_ANY_LOW);
-  if (usbWake) esp_sleep_enable_ext0_wakeup((gpio_num_t)USB_DET_PIN, usbPlugged() ? LOW : HIGH);
   if (timerSec) esp_sleep_enable_timer_wakeup((uint64_t)timerSec * 1000000ULL);
   // The UP button (GPIO0) relies on an internal pull-up, which needs the RTC
   // peripheral domain powered during deep sleep.
@@ -241,6 +244,8 @@ uint32_t heldFor(uint8_t button) {
 uint8_t wait(uint32_t timeoutMs) {
   uint32_t start = millis();
   for (;;) {
+    uint32_t evMs = alarms::msToNext();
+    if (evMs == 0) { alarms::service(true); continue; }  // alarm / chime / timer due
     if (pending) {
       uint8_t p = pending;
       pending = 0;
@@ -278,6 +283,7 @@ uint8_t wait(uint32_t timeoutMs) {
       uint32_t left = QUIT_HOLD_MS - top;
       if (!remaining || left < remaining) remaining = left;
     }
+    if (evMs != 0xFFFFFFFFu && (!remaining || evMs < remaining)) remaining = evMs + 1;
     sleepUntilChange(heldMask, remaining);
   }
 }

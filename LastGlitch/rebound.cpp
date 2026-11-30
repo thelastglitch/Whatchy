@@ -8,7 +8,7 @@
 //           paddle. 3 balls; score = number of returns.
 // 2 players: first to 5 points wins.
 // The ball speeds up on every paddle hit and each serve starts a bit faster.
-// Hold both bottom buttons for 1 s to pause; hold both top buttons to quit.
+// Hold both top buttons to quit.
 #include "games.h"
 #include "hw.h"
 #include "screen.h"
@@ -35,7 +35,6 @@ static const float PADDLE_SLOW = 70;       // px/s for the first part of a hold
 static const float PADDLE_FAST = 170;      // px/s after holding a while
 static const uint16_t RAMP_START_MS = 200, RAMP_END_MS = 500;
 static const uint32_t SERVE_MS = 1000;
-static const uint32_t PAUSE_HOLD_MS = 1000;
 static const uint32_t IDLE_SLEEP_MS = 600000;
 static const uint8_t LIVES_1P = 3;
 static const uint8_t WIN_2P = 5;
@@ -228,7 +227,7 @@ static void render(bool full, const char *banner = nullptr) {
       display.setCursor((W - tw) / 2 - x1, ty);
       display.print(banner);
     }
-    smallCentered("hold both bottom buttons: pause", H / 2 + (s.twoPlayer ? 14 : 22));
+    smallCentered("hold both top buttons: quit", H / 2 + (s.twoPlayer ? 14 : 22));
   }
 
   screen::show(full);
@@ -297,7 +296,7 @@ static Event simulate(float dt, float topVel, float botVel) {
 
 PlayResult play() {
   const char *banner = s.serves <= 1 ? "READY" : nullptr;
-  // On entry (new game, resume from pause or sleep) hold the ball still for a
+  // On entry (new game, or resume from sleep) hold the ball still for a
   // moment so nobody loses a point before they are ready.
   s.serving = true;
   trailN = 0;
@@ -305,7 +304,7 @@ PlayResult play() {
 
   uint32_t last = millis();
   uint32_t serveEnd = last + SERVE_MS;
-  uint32_t pairStart = 0, lastInput = last;
+  uint32_t lastInput = last;
   uint8_t sinceFull = 0;
   memset(&smp, 0, sizeof(smp));
   smp.last = last;
@@ -323,12 +322,6 @@ PlayResult play() {
     uint8_t b = smp.prev;
     if (b) lastInput = now;
     if (input::quit()) return PLAY_QUIT;
-    if (b == (BTN_MENU | BTN_DOWN)) {  // bottom pair held: pause (top pair = quit)
-      if (!pairStart) pairStart = now;
-      else if (now - pairStart >= PAUSE_HOLD_MS) return PLAY_PAUSED;
-    } else {
-      pairStart = 0;
-    }
     if (now - lastInput > IDLE_SLEEP_MS) return PLAY_SLEEP;
 
     // Paddle movement measured since the last frame, spread over this step.
@@ -338,7 +331,6 @@ PlayResult play() {
       topVel = smp.topDisp / dt;
     }
     smp.botDisp = smp.topDisp = 0;
-    if (pairStart) botVel = topVel = 0;  // a pair held together means "pause"
 
     const char *msg = nullptr;
     bool full = false;

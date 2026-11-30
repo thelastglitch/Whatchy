@@ -12,9 +12,10 @@
 // Reading:  DOWN next page, UP previous page, MENU reader menu (font size,
 //           alignment: left / justify / hyphenate, view: portrait /
 //           landscape, go to chapter, library), BACK library.
-//           All four: main menu.
+//           Top two held: quit.
 // The page stays on screen while the watch deep-sleeps; any button wakes it
-// and that same press turns the page.
+// and that same press turns the page. The clock in the footer is updated
+// every minute meanwhile.
 #include "games.h"
 #include "hw.h"
 #include "screen.h"
@@ -101,6 +102,7 @@ struct State {
   uint32_t pos;           // byte offset of the current page
   uint8_t turns;          // page turns since the last full refresh
   bool needPos;           // load the saved position once the book is open
+  bool asleep;            // deep-sleeping on a page (minute clock ticks)
 };
 RTC_DATA_ATTR static State s;
 // The screen is square, so landscape is the same layout turned 90 degrees.
@@ -265,7 +267,7 @@ static uint32_t layoutPage(uint32_t start, bool draw) {
   }
 
   char line[200];
-  int16_t wordX[48]; uint8_t wordStart[48], wordLen[48];
+  int16_t wordX[48]; uint8_t wordStart[48];
   for (;;) {
     if (paraStart) {
       int c = at(p);
@@ -311,7 +313,7 @@ static uint32_t layoutPage(uint32_t start, bool draw) {
           uint8_t k = 0; int16_t pw = 0;
           while (k < wl - 2 && pw + charW(font, (char)at(w0 + k)) <= room) { pw += charW(font, (char)at(w0 + k)); k++; }
           if (k >= 2 && isalpha(at(w0 + k - 1)) && isalpha(at(w0 + k)) && len + k + 2 < sizeof(line)) {
-            wordStart[n] = len; wordLen[n] = k + 1; wordX[n] = used + spaceW;
+            wordStart[n] = len; wordX[n] = used + spaceW;
             for (uint8_t j = 0; j < k; j++) line[len++] = (char)at(w0 + j);
             line[len++] = '-';
             line[len++] = 0;
@@ -330,7 +332,7 @@ static uint32_t layoutPage(uint32_t start, bool draw) {
         need = ww;
       }
       if (n >= 48 || len + wl + 1 >= sizeof(line)) { q = w0; break; }
-      wordStart[n] = len; wordLen[n] = wl; wordX[n] = used + (n ? spaceW : 0);
+      wordStart[n] = len; wordX[n] = used + (n ? spaceW : 0);
       for (uint8_t k = 0; k < wl; k++) line[len++] = (char)at(w0 + k);
       line[len++] = 0;
       used += need;
@@ -366,6 +368,14 @@ static uint32_t layoutPage(uint32_t start, bool draw) {
 static void drawFooter(uint32_t page) {
   display.drawFastHLine(TX0, 189, TW, GxEPD_BLACK);
   char b[24];
+  if (wclock::isSet()) {  // the time, in the middle
+    struct tm t;
+    wclock::now(t);
+    if (wclock::use24h()) snprintf(b, sizeof(b), "%02d:%02d", t.tm_hour, t.tm_min);
+    else snprintf(b, sizeof(b), "%d:%02d%s", t.tm_hour % 12 ? t.tm_hour % 12 : 12, t.tm_min,
+                  t.tm_hour < 12 ? "am" : "pm");
+    smallText(TX0 + (TW - (int16_t)strlen(b) * 6) / 2, 192, b);
+  }
   snprintf(b, sizeof(b), "%lu%%", (unsigned long)((uint64_t)s.pos * 100 / (dataSize ? dataSize : 1)));
   smallText(TX0, 192, b);
   snprintf(b, sizeof(b), "%lu/%u", (unsigned long)page + 1, (unsigned)pages.size());
@@ -419,7 +429,7 @@ static void convProgress(uint8_t pct) {
 static bool loadPages() {
   pages.clear();
   char ip[48];
-  char ext[8];
+  char ext[12];
   snprintf(ext, sizeof(ext), "_%u%s%s.idx", s.font, s.align == ALIGN_HYPHEN ? "h" : "", s.face ? "s" : "");
   cachePath(ip, sizeof(ip), s.id, ext);
   FILE *f = fopen(ip, "rb");
@@ -772,10 +782,15 @@ static uint32_t loadPos(uint32_t id) {
   return v;
 }
 
+bool sleepingOnPage() { return s.asleep && s.screen == READING; }
+
 PlayResult play() {
   bool full = playEntryFull;
   uint8_t wake = playWakeButtons;   // the button that woke the watch acts too
   playWakeButtons = 0;
+  bool tick = playTimerWake;        // minute tick: redraw the page (new time), sleep again
+  playTimerWake = false;
+  s.asleep = false;
 
   if (!mount()) {
     display.fillScreen(GxEPD_WHITE);
@@ -837,9 +852,10 @@ PlayResult play() {
       if (!wake) showPage(full);
       full = false;
     }
+    if (tick) { s.asleep = true; return PLAY_SLEEP_TICK; }
     uint8_t ev = wake ? wake : input::wait(IDLE_SLEEP_MS);
     wake = 0;
-    if (!ev) { savePos(); return PLAY_SLEEP; }
+    if (!ev) { savePos(); s.asleep = true; return PLAY_SLEEP_TICK; }
     if (input::quit()) { savePos(); closeBook(); return PLAY_QUIT; }
     uint32_t pg = pageOf(s.pos);
     bool turned = false;
