@@ -261,6 +261,24 @@ static void stepMenu() {
   }
 }
 
+// Result of an internet time sync: the new time, how far off the clock was
+// (now corrected) and what that means per day since the sync before.
+static void showSyncResult(bool ok, const char *msg) {
+  if (!ok) { screen::message("SYNC TIME", "Sync failed:", msg); return; }
+  wclock::SyncInfo si = wclock::lastSync();
+  char t[24], e[24], d[32], v[16];
+  snprintf(t, sizeof(t), "TIME %s", msg);
+  screen::fmtError(v, sizeof(v), si.errorMs);
+  snprintf(e, sizeof(e), "WAS OFF %s", v);
+  if (si.driftOk) {
+    screen::fmtError(v, sizeof(v), si.driftMsDay);
+    snprintf(d, sizeof(d), "DRIFT %s/DAY", v);
+  } else {
+    snprintf(d, sizeof(d), "DRIFT: NEXT SYNC");
+  }
+  screen::message("SYNC TIME", t, e, "NOW CORRECTED", d);
+}
+
 static void stepSettings() {
   const uint8_t N = 9;
   char clockItem[20], zoneItem[24], autoItem[24];
@@ -304,19 +322,17 @@ static void stepSettings() {
     case 4:  // scan, pick a network, type its password; then set the clock
     case 5:  // or the set-up portal on a phone (like the original firmware)
       if (settingsIdx == 4 ? wnet::search() : wnet::setup()) {
-        bool ok = wnet::syncTime(msg, sizeof(msg));
-        screen::message("SYNC TIME", ok ? "Time set:" : "Sync failed:", msg);
-        input::wait(10000);
+        showSyncResult(wnet::syncTime(msg, sizeof(msg)), msg);
+        input::wait(30000);
       }
       break;
     case 6:
       if (!wnet::hasCredentials()) {
         screen::message("SYNC TIME", "No Wi-Fi saved", "use WIFI SEARCH");
       } else {
-        bool ok = wnet::syncTime(msg, sizeof(msg));
-        screen::message("SYNC TIME", ok ? "Time set:" : "Sync failed:", msg);
+        showSyncResult(wnet::syncTime(msg, sizeof(msg)), msg);
       }
-      input::wait(10000);
+      input::wait(30000);
       break;
     case 7:  // step-by-step connection test; stays on screen until a button
       wnet::test();

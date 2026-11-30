@@ -306,8 +306,7 @@ bool service(bool awake) {
     tState = T_SET;
     char line[24];
     uint32_t s = tSetSec;
-    if (s >= 60) snprintf(line, sizeof(line), "%lu MIN TIMER", (unsigned long)(s / 60));
-    else snprintf(line, sizeof(line), "%lu SEC TIMER", (unsigned long)s);
+    snprintf(line, sizeof(line), "%lu:%02lu TIMER", (unsigned long)(s / 60), (unsigned long)(s % 60));
     ring("TIME'S UP", "00:00", line);
     shown = true;
   }

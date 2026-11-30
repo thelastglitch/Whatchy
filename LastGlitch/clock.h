@@ -31,6 +31,8 @@ namespace wclock {
     int64_t when;        // local time of the last attempt (0 = never)
     int32_t errorMs;     // how far the clock was off: + = it was fast
     bool ok;             // the last attempt succeeded
+    int32_t driftMsDay;  // errorMs spread over the time since the sync before: ms per day
+    bool driftOk;        // driftMsDay is known (two good syncs at least an hour apart)
   };
   void recordSync(int64_t when, int32_t errorMs, bool ok);
   SyncInfo lastSync();

@@ -5,11 +5,11 @@
 // solution. EASY keeps 40 numbers, MEDIUM 32, HARD as few as 25.
 //
 // Controls:
-//   DOWN / UP (right side)   next / previous empty cell
-//                            (hold: move a whole row down / up)
-//   MENU (bottom-left)       choose a number for the cell (1-9, X = clear)
-//                            then UP/DOWN pick, MENU set, BACK cancel
-//   BACK (top-left)          check: crosses out wrong numbers for a moment
+//   DOWN (bottom-right)      move right (round to the start of the row)
+//   BACK (top-left)          move down (round to the top of the column)
+//   MENU (bottom-left)       choose a number for the cell (1-9, X = clear):
+//                            DOWN next, UP previous, MENU set, BACK cancel
+//   UP (top-right)           check: crosses out wrong numbers for a moment
 //   top two held             quit
 // The game is kept in RTC memory, so it survives deep sleep.
 #include "games.h"
@@ -23,7 +23,6 @@ namespace sudoku {
 
 static const int16_t GX = 10, GY = 2, CELL = 20;   // grid origin, cell size
 static const uint32_t IDLE_SLEEP_MS = 120000;
-static const uint32_t HOLD_MS = 400;
 static const uint8_t CLUES[3] = {40, 32, 25};
 static const char *const LEVEL[3] = {"EASY", "MED", "HARD"};
 
@@ -199,9 +198,9 @@ static void render(bool full, bool showErrors, int8_t picker, const char *banner
     char b[40];
     uint32_t sec = s.playedMs / 1000;
     uint8_t left = emptyCount();
-    if (left) snprintf(b, sizeof(b), "%s %lu:%02lu  %u left  BACK=check", LEVEL[s.level],
+    if (left) snprintf(b, sizeof(b), "%s %lu:%02lu  %u left  UP=check", LEVEL[s.level],
                        (unsigned long)(sec / 60), (unsigned long)(sec % 60), left);
-    else snprintf(b, sizeof(b), "%s %lu:%02lu  full: BACK=check", LEVEL[s.level],
+    else snprintf(b, sizeof(b), "%s %lu:%02lu  full: UP=check", LEVEL[s.level],
                   (unsigned long)(sec / 60), (unsigned long)(sec % 60));
     display.setFont(nullptr);
     display.setTextSize(1);
@@ -220,12 +219,8 @@ static void render(bool full, bool showErrors, int8_t picker, const char *banner
 
 // ------------------------------------------------------------ moves
 
-static void nextEmpty(int8_t dir) {
-  for (uint8_t k = 0; k < 81; k++) {
-    s.cursor = (s.cursor + 81 + dir) % 81;
-    if (!isGiven(s.cursor)) return;
-  }
-}
+static void moveRight() { s.cursor = s.cursor / 9 * 9 + (s.cursor % 9 + 1) % 9; }
+static void moveDown() { s.cursor = (s.cursor + 9) % 81; }
 
 static bool solved() { return !memcmp(s.cell, s.sol, 81); }
 
@@ -267,20 +262,13 @@ PlayResult play() {
   for (;;) {
     if (draw) { s.playedMs += millis() - since; since = millis(); render(full, false, -1); full = false; }
     draw = true;
-    // holding UP / DOWN moves a row at a time
-    input::refresh();
-    uint8_t h = input::held();
-    if ((h == BTN_UP || h == BTN_DOWN) && input::heldFor(h) >= HOLD_MS) {
-      s.cursor = (s.cursor + (h == BTN_DOWN ? 9 : 72)) % 81;
-      continue;
-    }
     uint8_t ev = wake ? wake : input::wait(IDLE_SLEEP_MS);
     wake = 0;
     if (!ev) return leave(PLAY_SLEEP);
     if (input::quit()) return leave(PLAY_QUIT);
-    if (ev & BTN_DOWN) nextEmpty(1);
-    else if (ev & BTN_UP) nextEmpty(-1);
-    else if (ev & BTN_BACK) {  // check: cross out wrong numbers for a moment
+    if (ev & BTN_DOWN) moveRight();
+    else if (ev & BTN_BACK) moveDown();
+    else if (ev & BTN_UP) {  // check: cross out wrong numbers for a moment
       if (s.checks < 65535) s.checks++;
       render(false, true, -1);
       input::wait(2500);

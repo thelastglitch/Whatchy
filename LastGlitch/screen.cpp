@@ -257,12 +257,18 @@ void list(const char *title, const char *const *items, uint8_t count, uint8_t se
   show();
 }
 
-void message(const char *title, const char *l1, const char *l2) {
+void message(const char *title, const char *l1, const char *l2, const char *l3, const char *l4) {
   display.fillScreen(WHITE);
   display.fillRect(0, 0, DISPLAY_WIDTH, 26, BLACK);
   centered(title, 18, &FreeMonoBold9pt7b, WHITE);
-  if (l1) centered(l1, 90, &FreeMonoBold9pt7b);
-  if (l2) centered(l2, 116, &FreeMonoBold9pt7b);
+  if (!l3 && !l4) {
+    if (l1) centered(l1, 90, &FreeMonoBold9pt7b);
+    if (l2) centered(l2, 116, &FreeMonoBold9pt7b);
+  } else {
+    const char *ls[4] = {l1, l2, l3, l4};
+    for (uint8_t i = 0; i < 4; i++)
+      if (ls[i]) centered(ls[i], 62 + i * 28, &FreeMonoBold9pt7b);
+  }
   display.drawFastHLine(0, 178, DISPLAY_WIDTH, BLACK);
   smallText(4, 186, "press a button");
   show();

@@ -142,15 +142,25 @@ void recordSync(int64_t when, int32_t errorMs, bool ok) {
   Preferences p;
   p.begin("clock", false);
   p.putLong64("syncAt", when);
-  if (ok) p.putInt("syncErr", errorMs);
   p.putBool("syncOk", ok);
+  if (ok) {
+    p.putInt("syncErr", errorMs);
+    // drift rate: this error over the time since the last good sync
+    int64_t prev = p.getLong64("syncGood", 0);
+    int64_t span = when - prev;
+    bool driftOk = prev > 0 && span >= 3600 && errorMs > -1000000000 && errorMs < 1000000000;
+    p.putBool("driftOk", driftOk);
+    if (driftOk) p.putInt("drift", (int32_t)((int64_t)errorMs * 86400 / span));
+    p.putLong64("syncGood", when);
+  }
   p.end();
 }
 
 SyncInfo lastSync() {
   Preferences p;
   p.begin("clock", true);
-  SyncInfo s = {p.getLong64("syncAt", 0), p.getInt("syncErr", 0), p.getBool("syncOk", false)};
+  SyncInfo s = {p.getLong64("syncAt", 0), p.getInt("syncErr", 0), p.getBool("syncOk", false),
+                p.getInt("drift", 0), p.getBool("driftOk", false)};
   p.end();
   return s;
 }

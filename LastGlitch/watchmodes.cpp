@@ -16,6 +16,7 @@ namespace modes {
 static const uint32_t IDLE_MS = 60000;        // nothing running: back to the clock
 static const uint32_t RUN_IDLE_MS = 300000;   // something running on screen
 static const uint32_t HOLD_MS = 400;
+static const int32_t TIMER_STEP = 30, TIMER_MAX = 99 * 60 + 30;  // 0:30 .. 99:30
 
 static void smallText(int16_t x, int16_t y, const char *t, uint16_t c = GxEPD_BLACK) {
   display.setFont(nullptr);
@@ -143,7 +144,7 @@ static void drawTimer() {
     screen::centered("PAUSED", 152, &FreeMonoBold9pt7b);
     footer("BACK next MENU go DOWN reset");
   } else {
-    screen::centered("UP/DOWN: minutes", 152, &FreeMonoBold9pt7b);
+    screen::centered("UP/DOWN: 30 sec", 152, &FreeMonoBold9pt7b);
     footer("BACK next   MENU start");
   }
   screen::show(false);
@@ -159,8 +160,8 @@ Result timer() {
       input::refresh();
       uint8_t h = input::held();
       if ((h == BTN_UP || h == BTN_DOWN) && input::heldFor(h) >= HOLD_MS) {
-        int32_t m = alarms::timerSetSec() / 60 + (h == BTN_UP ? 5 : -5);
-        alarms::timerSetDuration(constrain(m, 1, 99) * 60);
+        int32_t sec = (int32_t)alarms::timerSetSec() + (h == BTN_UP ? 300 : -300);
+        alarms::timerSetDuration(constrain(sec, TIMER_STEP, TIMER_MAX));
         since = millis();
         continue;
       }
@@ -173,12 +174,12 @@ Result timer() {
     if (ev & BTN_BACK) return M_NEXT;
     st = alarms::timerState();
     if (st == alarms::T_SET) {
-      int32_t m = alarms::timerSetSec() / 60;
-      if (ev & BTN_UP) m++;
-      if (ev & BTN_DOWN) m--;
-      if (m < 1) m = 99;
-      if (m > 99) m = 1;
-      alarms::timerSetDuration(m * 60);
+      int32_t sec = alarms::timerSetSec();
+      if (ev & BTN_UP) sec += TIMER_STEP;
+      if (ev & BTN_DOWN) sec -= TIMER_STEP;
+      if (sec < TIMER_STEP) sec = TIMER_MAX;   // wrap around
+      if (sec > TIMER_MAX) sec = TIMER_STEP;
+      alarms::timerSetDuration(sec);
       if (ev & BTN_MENU) alarms::timerStart();
     } else if (st == alarms::T_RUN) {
       if (ev & BTN_MENU) alarms::timerPause();

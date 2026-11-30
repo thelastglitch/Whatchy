@@ -34,7 +34,11 @@ namespace screen {
   // Scrolling list with a title bar (5 rows visible, scrollbar when longer).
   void list(const char *title, const char *const *items, uint8_t count, uint8_t selected,
             const char *leftHint, const char *rightHint);
-  void message(const char *title, const char *l1, const char *l2);  // simple info screen
+  // simple info screen, 2 to 4 lines
+  void message(const char *title, const char *l1, const char *l2, const char *l3 = nullptr,
+               const char *l4 = nullptr);
+  // "+0.8s", "-12s", "+3m", "+2d" ("RESET" when the clock had not been set)
+  void fmtError(char *out, size_t n, int32_t ms);
   // status (optional) replaces the score/best lines
   void gameOver(const char *game, uint32_t score, uint32_t best, bool newBest, const char *status = nullptr);
 }

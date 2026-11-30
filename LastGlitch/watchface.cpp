@@ -70,63 +70,67 @@ static void drawGlitchedTime(const char *text, int16_t top, uint32_t seed, uint8
   delete c;
 }
 
-// Fill a short "HH:MM" (or "7:30PM") for a local epoch time.
+// Fill a short "HH:MM" (or "7:30p", to fit beside the battery) for a local epoch time.
 static void fmtAt(char *out, size_t n, int64_t epoch) {
   time_t e = (time_t)epoch;
   struct tm t;
   localtime_r(&e, &t);
   if (wclock::use24h()) snprintf(out, n, "%02d:%02d", t.tm_hour, t.tm_min);
-  else snprintf(out, n, "%d:%02d%s", t.tm_hour % 12 ? t.tm_hour % 12 : 12, t.tm_min, t.tm_hour < 12 ? "AM" : "PM");
+  else snprintf(out, n, "%d:%02d%c", t.tm_hour % 12 ? t.tm_hour % 12 : 12, t.tm_min, t.tm_hour < 12 ? 'a' : 'p');
 }
 
-// Right of the battery: up to two lines for a running timer / stopwatch and
-// the next alarm ("TMR 14:32", "SW ON", "ALM 07:30").
+// A small label over a value, centred on cx (beside the battery).
+static void labelValue(int16_t cx, const char *label, const char *value) {
+  display.setFont(nullptr);
+  display.setTextSize(1);
+  display.setTextColor(GxEPD_BLACK);
+  display.setCursor(cx - (int16_t)strlen(label) * 3, 166);
+  display.print(label);
+  int16_t x1, y1; uint16_t w, h;
+  display.setFont(&FreeMonoBold9pt7b);
+  display.getTextBounds(value, 0, 0, &x1, &y1, &w, &h);
+  display.setCursor(cx - (int16_t)w / 2 - x1, 192);
+  display.print(value);
+}
+
+// Left of the battery: a running timer (when it ends) or stopwatch;
+// right of it: the next alarm.
 static void statusLines(bool set) {
-  char lines[2][16];
-  uint8_t n = 0;
   char at[12];
   int64_t end = alarms::timerEndsAt();
-  if (end) { fmtAt(at, sizeof(at), end); snprintf(lines[n++], 16, "TMR %s", at); }
-  else if (alarms::timerState() == alarms::T_PAUSE) snprintf(lines[n++], 16, "TMR PAUSED");
-  if (alarms::swRunning()) snprintf(lines[n++], 16, "SW ON");
-  int64_t al = set ? alarms::nextAlarmAt() : 0;
-  if (al && n < 2) { fmtAt(at, sizeof(at), al); snprintf(lines[n++], 16, "ALM %s", at); }
-  display.setFont(&FreeMonoBold9pt7b);
-  display.setTextColor(GxEPD_BLACK);
-  int16_t y = n == 1 ? 185 : 177;
-  for (uint8_t i = 0; i < n; i++, y += 17) {
-    display.setCursor(62, y);
-    display.print(lines[i]);
+  bool sw = alarms::swRunning();
+  if (end) {
+    fmtAt(at, sizeof(at), end);
+    labelValue(37, sw ? "TIMER + SW" : "TIMER", at);
+  } else if (alarms::timerState() == alarms::T_PAUSE) {
+    labelValue(37, sw ? "TIMER + SW" : "TIMER", "PAUSED");
+  } else if (sw) {
+    labelValue(37, "STOPWATCH", "ON");
   }
+  int64_t al = set ? alarms::nextAlarmAt() : 0;
+  if (al) { fmtAt(at, sizeof(at), al); labelValue(163, "ALARM", at); }
 }
 
 namespace screen {
 
-// "SYNC 3.5 HOURS AGO ERR +0.8s" / "SYNC 2.5 DAYS AGO ERR -2s" / "SYNC FAILED 40 MIN AGO".
-static void fmtError(char *out, size_t n, int32_t ms) {
+void fmtError(char *out, size_t n, int32_t ms) {
   int32_t a = ms < 0 ? -ms : ms;
   char sign = ms < 0 ? '-' : '+';
   if (a >= 1000000000) snprintf(out, n, "RESET");                       // clock had been unset
-  else if (a < 10000) snprintf(out, n, "%c%ld.%lds", sign, (long)(a / 1000), (long)((a % 1000 + 50) / 100 % 10));
+  else if (a < 9950) snprintf(out, n, "%c%ld.%lds", sign, (long)((a + 50) / 1000), (long)((a + 50) / 100 % 10));
   else if (a < 600000) snprintf(out, n, "%c%lds", sign, (long)((a + 500) / 1000));
   else if (a < 86400000) snprintf(out, n, "%c%ldm", sign, (long)(a / 60000));
   else snprintf(out, n, "%c%ldd", sign, (long)(a / 86400000));
 }
 
-// How long ago, in words: "JUST NOW", "25 MIN AGO", "3.5 HOURS AGO", "2.5 DAYS AGO".
+// How long ago, in whole units: "JUST NOW", "25 MIN AGO", "4 HOURS AGO", "2 DAYS AGO".
 static void fmtAgo(char *out, size_t n, int64_t secs) {
   if (secs < 0) secs = 0;
   if (secs < 60) { snprintf(out, n, "JUST NOW"); return; }
   if (secs < 3600) { snprintf(out, n, "%ld MIN AGO", (long)(secs / 60)); return; }
   bool days = secs >= 86400;
-  int32_t tenths = (int32_t)((secs * 10 + (days ? 43200 : 1800)) / (days ? 86400 : 3600));
-  const char *unit = days ? "DAY" : "HOUR";
-  if (tenths % 10 == 0) {
-    long whole = tenths / 10;
-    snprintf(out, n, "%ld %s%s AGO", whole, unit, whole == 1 ? "" : "S");
-  } else {
-    snprintf(out, n, "%ld.%ld %sS AGO", (long)(tenths / 10), (long)(tenths % 10), unit);
-  }
+  long whole = (long)(secs / (days ? 86400 : 3600));
+  snprintf(out, n, "%ld %s%s AGO", whole, days ? "DAY" : "HOUR", whole == 1 ? "" : "S");
 }
 
 static void syncLine(char *out, size_t n) {
@@ -165,7 +169,7 @@ static void drawFace(const struct tm &t, uint8_t glitch) {  // glitch: 0 none, 1
     display.fillRect(10, ty, 180, 2, GxEPD_WHITE);
     display.fillRect(60 + (t.tm_min * 11) % 80, ty + 9, 30, 1, GxEPD_WHITE);
   }
-  if (!h24 && set) smallText(DISPLAY_WIDTH - 20, 122, t.tm_hour < 12 ? "AM" : "PM");
+  if (!h24 && set) rightAligned(t.tm_hour < 12 ? "AM" : "PM", DISPLAY_WIDTH - 4, 62, &FreeMonoBold12pt7b);
 
   // last internet time sync and the error it corrected
   char sl[48];
@@ -176,7 +180,7 @@ static void drawFace(const struct tm &t, uint8_t glitch) {  // glitch: 0 none, 1
   centered("THE LAST GLITCH", 148, &FreeMonoBold9pt7b);
   display.fillRect(18 + (t.tm_min * 5) % 140, 141, 14, 2, GxEPD_WHITE);
   display.drawFastHLine(0, 158, DISPLAY_WIDTH, GxEPD_BLACK);
-  batteryIcon(6, 168);
+  batteryIcon((DISPLAY_WIDTH - 48) / 2, 168);
   statusLines(set);
 }
 

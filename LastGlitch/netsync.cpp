@@ -200,14 +200,16 @@ static int16_t pickNetwork(const Net *nets, uint8_t n, const char *saved) {
 }
 
 // On-screen keyboard: a 12 x 8 grid of every printable character plus OK.
-//   DOWN / UP: next / previous key (hold: a row down / up)
-//   MENU: type the key (OK = done)   BACK: delete (when empty: cancel)
+//   DOWN (bottom-right): move right (round to the start of the row)
+//   BACK (top-left): move down (round to the top of the column)
+//   MENU: type the key (OK = done)   UP: delete (when empty: cancel)
 static const char KEYS[] =
     "abcdefghijkl" "mnopqrstuvwx" "yz0123456789"
     "ABCDEFGHIJKL" "MNOPQRSTUVWX" "YZ!@#$%&*-_."
     " \"'()+,/:;<=" ">?[\\]^`{|}~";        // + the OK key at the end
 static const uint8_t NKEYS = sizeof(KEYS) - 1 + 1;  // 95 characters + OK
 static const uint8_t KEY_OK = NKEYS - 1, KCOLS = 12;
+static_assert(NKEYS % KCOLS == 0, "full rows, so moving down wraps within a column");
 
 static bool typePassword(const char *ssid, char *pass, size_t n) {
   uint8_t k = 0;
@@ -248,21 +250,15 @@ static bool typePassword(const char *ssid, char *pass, size_t n) {
     }
     display.drawRect(4 + (KEY_OK % KCOLS) * 16, 46 + (KEY_OK / KCOLS) * 16, 16, 16, GxEPD_BLACK);
     display.drawFastHLine(0, 176, DISPLAY_WIDTH, GxEPD_BLACK);
-    smallText(2, 180, "UP/DN key (hold: row) MENU type");
-    smallText(2, 191, len ? "BACK delete     OK key: join" : "BACK cancel     OK key: join");
+    smallText(2, 180, "DOWN right  BACK down  MENU type");
+    smallText(2, 191, len ? "UP delete       OK key: join" : "UP cancel       OK key: join");
     screen::show(false);
 
-    input::refresh();
-    uint8_t h = input::held();
-    if ((h == BTN_UP || h == BTN_DOWN) && input::heldFor(h) >= 400) {  // a row at a time
-      k = (k + (h == BTN_DOWN ? KCOLS : NKEYS - KCOLS)) % NKEYS;
-      continue;
-    }
     uint8_t ev = input::wait(180000);
     if (!ev) return false;
-    if (ev & BTN_DOWN) k = (k + 1) % NKEYS;
-    if (ev & BTN_UP) k = (k + NKEYS - 1) % NKEYS;
-    if (ev & BTN_BACK) {
+    if (ev & BTN_DOWN) k = k / KCOLS * KCOLS + (k % KCOLS + 1) % KCOLS;  // right, round the row
+    if (ev & BTN_BACK) k = (k + KCOLS) % NKEYS;                         // down, round the column
+    if (ev & BTN_UP) {
       if (!len) return false;
       pass[--len] = 0;
     }
