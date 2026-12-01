@@ -83,6 +83,11 @@ static uint8_t charW(const GFXfont *f, char c) {
   if ((uint8_t)c < f->first || (uint8_t)c > f->last) c = '?';
   return f->glyph[(uint8_t)c - f->first].xAdvance;
 }
+static int16_t textW(const GFXfont *f, const char *t) {
+  int16_t w = 0;
+  for (; *t; t++) w += charW(f, *t);
+  return w;
+}
 static int16_t lineH(const GFXfont *f) { return f ? (int16_t)f->yAdvance * 85 / 100 : 10; }
 static int16_t ascent(const GFXfont *f) { return f ? (int16_t)f->yAdvance * 60 / 100 : 0; }
 
@@ -204,8 +209,8 @@ static void drawLibrary(bool full) {
   display.fillRect(0, 0, DISPLAY_WIDTH, 26, GxEPD_BLACK);
   screen::centered("BOOKS", 18, &FreeMonoBold9pt7b, GxEPD_WHITE);
   uint8_t count = nLib + 1;  // + USB TRANSFER
-  const uint8_t VISIBLE = 6;
-  const int16_t top = 32, rowH = 23;
+  const uint8_t VISIBLE = 5;
+  const int16_t top = 30, rowH = 29;
   uint8_t first = s.libSel >= VISIBLE ? s.libSel - VISIBLE + 1 : 0;
   for (uint8_t r = 0; r < VISIBLE && first + r < count; r++) {
     uint8_t i = first + r;
@@ -213,14 +218,24 @@ static void drawLibrary(bool full) {
     bool sel = i == s.libSel;
     if (sel) display.fillRoundRect(4, y, 192, rowH - 2, 4, GxEPD_BLACK);
     uint16_t fg = sel ? GxEPD_WHITE : GxEPD_BLACK;
-    if (i < nLib) {
-      char t[30];
-      snprintf(t, sizeof(t), "%.29s", lib[i].title);
-      smallText(10, y + 7, t, fg);
+    if (i < nLib) {  // the title in bigger type, cut to fit with "..."
+      char t[48];
+      snprintf(t, sizeof(t), "%s", lib[i].title);
+      const int16_t maxW = 180;
+      if (textW(&FreeSans12pt7b, t) > maxW) {
+        size_t n = strlen(t);
+        int16_t dots = 3 * charW(&FreeSans12pt7b, '.');
+        while (n > 1 && textW(&FreeSans12pt7b, t) + dots > maxW) t[--n] = 0;
+        strcat(t, "...");
+      }
+      display.setFont(&FreeSans12pt7b);
+      display.setTextColor(fg);
+      display.setCursor(9, y + 20);
+      display.print(t);
     } else {
       display.setFont(&FreeMonoBold9pt7b);
       display.setTextColor(fg);
-      display.setCursor(10, y + 15);
+      display.setCursor(10, y + 18);
       display.print("USB TRANSFER");
     }
   }
@@ -366,15 +381,18 @@ static uint32_t layoutPage(uint32_t start, bool draw) {
 }
 
 static void drawFooter(uint32_t page) {
-  display.drawFastHLine(TX0, 189, TW, GxEPD_BLACK);
+  display.drawFastHLine(TX0, 187, TW, GxEPD_BLACK);
   char b[24];
-  if (wclock::isSet()) {  // the time, in the middle
+  if (wclock::isSet()) {  // the time, in the middle, in bold type
     struct tm t;
     wclock::now(t);
     if (wclock::use24h()) snprintf(b, sizeof(b), "%02d:%02d", t.tm_hour, t.tm_min);
     else snprintf(b, sizeof(b), "%d:%02d%s", t.tm_hour % 12 ? t.tm_hour % 12 : 12, t.tm_min,
                   t.tm_hour < 12 ? "am" : "pm");
-    smallText(TX0 + (TW - (int16_t)strlen(b) * 6) / 2, 192, b);
+    display.setFont(&FreeMonoBold9pt7b);
+    display.setTextColor(GxEPD_BLACK);
+    display.setCursor(TX0 + (TW - (int16_t)strlen(b) * 11) / 2, 199);
+    display.print(b);
   }
   snprintf(b, sizeof(b), "%lu%%", (unsigned long)((uint64_t)s.pos * 100 / (dataSize ? dataSize : 1)));
   smallText(TX0, 192, b);
@@ -606,11 +624,6 @@ static void buildChapters() {
   }
 }
 
-static int16_t textW(const GFXfont *f, const char *t) {
-  int16_t w = 0;
-  for (; *t; t++) w += charW(f, *t);
-  return w;
-}
 
 // Chapter list; returns true if the reader jumped to a chapter.
 static bool chapterMenu() {

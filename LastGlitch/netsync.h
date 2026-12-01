@@ -15,4 +15,5 @@ namespace wnet {
   void test();                          // step-by-step connection diagnosis on screen
   bool hasCredentials();
   void savedSsid(char *out, size_t n);
+  void macAddress(char *out, size_t n);  // the watch's Wi-Fi (station) MAC, "AA:BB:CC:DD:EE:FF"
 }

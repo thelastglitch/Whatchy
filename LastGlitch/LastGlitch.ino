@@ -280,16 +280,18 @@ static void showSyncResult(bool ok, const char *msg) {
 }
 
 static void stepSettings() {
-  const uint8_t N = 9;
-  char clockItem[20], zoneItem[24], autoItem[24];
+  enum : uint8_t { S_TIME, S_CLOCK, S_ZONE, S_FACE, S_AUTO, S_SEARCH, S_PHONE, S_SYNC, S_TEST, S_MAC,
+                   S_BACK, N };
+  char clockItem[20], zoneItem[24], autoItem[24], faceItem[20];
   snprintf(clockItem, sizeof(clockItem), "CLOCK: %s", wclock::use24h() ? "24H" : "12H");
   int16_t tz = wclock::tzMinutes();
   snprintf(zoneItem, sizeof(zoneItem), "ZONE: UTC%c%d:%02d", tz < 0 ? '-' : '+', abs(tz) / 60, abs(tz) % 60);
+  snprintf(faceItem, sizeof(faceItem), "FACE: %s", screen::analogFace() ? "ANALOG" : "DIGITAL");
   int16_t at = wclock::autoSyncMinute();
   if (at < 0) snprintf(autoItem, sizeof(autoItem), "AUTO SYNC: OFF");
   else snprintf(autoItem, sizeof(autoItem), "AUTO SYNC: %02d:%02d", at / 60, at % 60);
-  const char *items[N] = {"SET TIME & DATE", clockItem, zoneItem, autoItem, "WIFI SEARCH",
-                          "WIFI BY PHONE", "SYNC NOW", "WIFI TEST", "BACK"};
+  const char *items[N] = {"SET TIME & DATE", clockItem, zoneItem, faceItem, autoItem, "WIFI SEARCH",
+                          "WIFI BY PHONE", "SYNC NOW", "WIFI TEST", "WIFI MAC", "BACK"};
   if (settingsIdx >= N) settingsIdx = 0;
   if (!screenShowing) {
     screen::list("SETTINGS", items, N, settingsIdx, "BACK: home", "MENU: select");
@@ -307,26 +309,29 @@ static void stepSettings() {
   screenShowing = false;
   char msg[24];
   switch (settingsIdx) {
-    case 0:
+    case S_TIME:
       if (screen::editDateTime()) { watchAndSleep(true); return; }  // show the new time
       break;
-    case 1:
+    case S_CLOCK:
       wclock::setUse24h(!wclock::use24h());
       break;
-    case 2:
+    case S_ZONE:
       screen::editTimeZone();
       break;
-    case 3:
+    case S_FACE:
+      screen::setAnalogFace(!screen::analogFace());
+      break;
+    case S_AUTO:
       screen::editAutoSync();
       break;
-    case 4:  // scan, pick a network, type its password; then set the clock
-    case 5:  // or the set-up portal on a phone (like the original firmware)
-      if (settingsIdx == 4 ? wnet::search() : wnet::setup()) {
+    case S_SEARCH:  // scan, pick a network, type its password; then set the clock
+    case S_PHONE:   // or the set-up portal on a phone (like the original firmware)
+      if (settingsIdx == S_SEARCH ? wnet::search() : wnet::setup()) {
         showSyncResult(wnet::syncTime(msg, sizeof(msg)), msg);
         input::wait(30000);
       }
       break;
-    case 6:
+    case S_SYNC:
       if (!wnet::hasCredentials()) {
         screen::message("SYNC TIME", "No Wi-Fi saved", "use WIFI SEARCH");
       } else {
@@ -334,10 +339,17 @@ static void stepSettings() {
       }
       input::wait(30000);
       break;
-    case 7:  // step-by-step connection test; stays on screen until a button
+    case S_TEST:  // step-by-step connection test; stays on screen until a button
       wnet::test();
       input::wait(120000);
       break;
+    case S_MAC: {  // e.g. for a router's allow list
+      char mac[20];
+      wnet::macAddress(mac, sizeof(mac));
+      screen::message("WIFI MAC ADDRESS", "This watch:", mac);
+      input::wait(120000);
+      break;
+    }
     default:
       goTo(ST_HOME);
   }

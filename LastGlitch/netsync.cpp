@@ -6,6 +6,7 @@
 #include <WiFi.h>
 #include <WiFiManager.h>
 #include <esp_wifi.h>
+#include <esp_mac.h>
 #include <WiFiUdp.h>
 #include <sys/time.h>
 #include "ping/ping_sock.h"
@@ -58,6 +59,12 @@ void savedSsid(char *out, size_t n) {
   wifi_config_t c;
   if (esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK) snprintf(out, n, "%.32s", (const char *)c.sta.ssid);
   WiFi.mode(WIFI_OFF);
+}
+
+void macAddress(char *out, size_t n) {
+  uint8_t m[6] = {0};
+  esp_read_mac(m, ESP_MAC_WIFI_STA);  // read from eFuse: no need to start the radio
+  snprintf(out, n, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
 }
 
 // --------------------------------------------------------------- set-up

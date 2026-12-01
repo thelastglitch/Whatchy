@@ -4,6 +4,7 @@
 #include "clock.h"
 #include "alarms.h"
 #include "esp_sleep.h"
+#include <Preferences.h>
 #include <Fonts/FreeMonoBold9pt7b.h>
 #include <Fonts/FreeMonoBold12pt7b.h>
 #include <Fonts/FreeSansBold18pt7b.h>
@@ -139,9 +140,7 @@ static void syncLine(char *out, size_t n) {
   char when[24];
   fmtAgo(when, sizeof(when), (int64_t)time(nullptr) - si.when);
   if (!si.ok) { snprintf(out, n, "SYNC FAILED %s", when); return; }
-  char err[12];
-  fmtError(err, sizeof(err), si.errorMs);
-  snprintf(out, n, "SYNC %s ERR %s", when, err);
+  snprintf(out, n, "SYNCED %s", when);
 }
 
 static void drawFace(const struct tm &t, uint8_t glitch) {  // glitch: 0 none, 1..3
@@ -171,7 +170,7 @@ static void drawFace(const struct tm &t, uint8_t glitch) {  // glitch: 0 none, 1
   }
   if (!h24 && set) rightAligned(t.tm_hour < 12 ? "AM" : "PM", DISPLAY_WIDTH - 4, 62, &FreeMonoBold12pt7b);
 
-  // last internet time sync and the error it corrected
+  // when the time was last synced from the internet
   char sl[48];
   syncLine(sl, sizeof(sl));
   smallText((DISPLAY_WIDTH - (int16_t)strlen(sl) * 6) / 2, 126, sl);
@@ -184,9 +183,149 @@ static void drawFace(const struct tm &t, uint8_t glitch) {  // glitch: 0 none, 1
   statusLines(set);
 }
 
+// ------------------------------------------------------------- analog face
+
+bool analogFace() {
+  Preferences p;
+  p.begin("clock", true);
+  bool v = p.getBool("analog", false);
+  p.end();
+  return v;
+}
+
+void setAnalogFace(bool on) {
+  Preferences p;
+  p.begin("clock", false);
+  p.putBool("analog", on);
+  p.end();
+}
+
+static const int16_t ACX = 100, ACY = 100;   // dial centre
+
+// A tapered hand: wide at the centre (tail behind it), narrow at the tip.
+static void hand(float deg, float len, float w, float tail, uint16_t c) {
+  float a = deg * (float)M_PI / 180.0f;
+  float dx = sinf(a), dy = -cosf(a);      // along the hand (0 deg = 12 o'clock)
+  float px = -dy, py = dx;                // across it
+  float bx = ACX - dx * tail, by = ACY - dy * tail;
+  float tx = ACX + dx * len, ty = ACY + dy * len;
+  float tw = w * 0.35f;
+  int16_t x0 = bx + px * w, y0 = by + py * w, x1 = bx - px * w, y1 = by - py * w;
+  int16_t x2 = tx - px * tw, y2 = ty - py * tw, x3 = tx + px * tw, y3 = ty + py * tw;
+  display.fillTriangle(x0, y0, x1, y1, x2, y2, c);
+  display.fillTriangle(x0, y0, x2, y2, x3, y3, c);
+}
+
+static void drawAnalog(const struct tm &t) {
+  bool set = wclock::isSet();
+  display.fillScreen(GxEPD_WHITE);
+  display.drawCircle(ACX, ACY, 98, GxEPD_BLACK);
+  display.drawCircle(ACX, ACY, 97, GxEPD_BLACK);
+  for (uint8_t i = 0; i < 60; i++) {  // minute marks; thick bars at the hours
+    float a = i * 6 * (float)M_PI / 180.0f, sx = sinf(a), cy = -cosf(a);
+    if (i % 5 == 0) {
+      for (int8_t o = -1; o <= 1; o++)  // 3 px wide
+        display.drawLine(ACX + sx * 84 - cy * o, ACY + cy * 84 + sx * o,
+                         ACX + sx * 94 - cy * o, ACY + cy * 94 + sx * o, GxEPD_BLACK);
+    } else {
+      display.fillRect(ACX + sx * 92 - 1, ACY + cy * 92 - 1, 2, 2, GxEPD_BLACK);
+    }
+  }
+  centered("12", 42, &FreeSansBold18pt7b);
+  centered("6", 182, &FreeSansBold18pt7b);
+  display.setFont(&FreeSansBold18pt7b);
+  display.setTextColor(GxEPD_BLACK);
+  display.setCursor(20, 113);
+  display.print("9");
+  // date window at 3 o'clock, weekday above it
+  char b[24];
+  if (set) {
+    snprintf(b, sizeof(b), "%d", t.tm_mday);
+    display.drawRect(144, 89, 36, 22, GxEPD_BLACK);
+    display.drawRect(145, 90, 34, 20, GxEPD_BLACK);
+    int16_t x1, y1; uint16_t w, h;
+    display.setFont(&FreeMonoBold12pt7b);
+    display.getTextBounds(b, 0, 0, &x1, &y1, &w, &h);
+    display.setCursor(162 - (int16_t)w / 2 - x1, 107);
+    display.print(b);
+    smallText(162 - 9, 79, DAYS[t.tm_wday]);
+  }
+  smallText(ACX - 45, 58, "THE LAST GLITCH");
+  display.fillRect(ACX - 30 + (t.tm_min * 7) % 50, 61, 12, 1, GxEPD_BLACK);  // a little glitch
+  // battery, small, and the next alarm / running timer under the centre
+  int16_t bx = ACX - 13, by = 128;
+  uint8_t pct = hw::batteryPercent();
+  display.drawRect(bx, by, 24, 11, GxEPD_BLACK);
+  display.fillRect(bx + 24, by + 3, 2, 5, GxEPD_BLACK);
+  display.fillRect(bx + 2, by + 2, (20 * pct + 50) / 100, 7, GxEPD_BLACK);
+  if (hw::usbPlugged()) {
+    display.fillRect(bx + 8, by + 1, 8, 9, GxEPD_WHITE);
+    display.fillTriangle(bx + 13, by + 1, bx + 9, by + 6, bx + 12, by + 6, GxEPD_BLACK);
+    display.fillTriangle(bx + 11, by + 5, bx + 14, by + 5, bx + 10, by + 10, GxEPD_BLACK);
+  }
+  char line[32] = "", at[12];
+  int64_t end = alarms::timerEndsAt();
+  if (end) { fmtAt(at, sizeof(at), end); snprintf(line, sizeof(line), "TMR %s", at); }
+  else if (alarms::swRunning()) snprintf(line, sizeof(line), "SW ON");
+  int64_t al = set ? alarms::nextAlarmAt() : 0;
+  if (al) {
+    fmtAt(at, sizeof(at), al);
+    size_t l = strlen(line);
+    snprintf(line + l, sizeof(line) - l, "%sALM %s", l ? "  " : "", at);
+  }
+  if (!set) snprintf(line, sizeof(line), "SET THE TIME");
+  if (line[0]) smallText(ACX - (int16_t)strlen(line) * 3, 146, line);
+  // hands (10:10 when the time is not set), white edges so they read over the marks
+  float mDeg = set ? t.tm_min * 6.0f : 60.0f;
+  float hDeg = set ? (t.tm_hour % 12) * 30.0f + t.tm_min * 0.5f : 305.0f;
+  hand(hDeg, 54, 7, 14, GxEPD_WHITE);
+  hand(mDeg, 84, 5.5f, 16, GxEPD_WHITE);
+  hand(hDeg, 52, 5, 12, GxEPD_BLACK);
+  hand(mDeg, 82, 3.5f, 14, GxEPD_BLACK);
+  display.fillCircle(ACX, ACY, 7, GxEPD_BLACK);
+  display.fillCircle(ACX, ACY, 2, GxEPD_WHITE);
+}
+
+// Glitch frame for the analog face: bands of rows torn sideways (in whole
+// bytes of the frame buffer) and a few inverted strips.
+static void tearFrame(uint32_t seed, uint8_t strength) {
+  static uint8_t f[FRAME_BYTES];
+  const uint8_t RB = DISPLAY_WIDTH / 8;   // bytes per row
+  saveFrame(f);
+  uint32_t r = seed * 2654435761u + 1;
+  auto rnd = [&](uint32_t n) { r = r * 1664525u + 1013904223u; return (r >> 8) % n; };
+  uint8_t row[RB];
+  for (uint8_t band = 0; band < 2 + strength * 2; band++) {
+    int16_t y0 = 10 + rnd(170), bh = 2 + rnd(8), dx = 1 + rnd(strength);
+    if (rnd(2)) dx = RB - dx;
+    for (int16_t y = y0; y < y0 + bh && y < DISPLAY_HEIGHT; y++) {
+      memcpy(row, f + y * RB, RB);
+      for (uint8_t x = 0; x < RB; x++) f[y * RB + (x + dx) % RB] = row[x];
+    }
+  }
+  for (uint8_t k = 0; k < strength; k++) {
+    int16_t y0 = 10 + rnd(170), x0 = rnd(RB - 6), w = 3 + rnd(6);
+    for (int16_t y = y0; y < y0 + 2 + strength && y < DISPLAY_HEIGHT; y++)
+      for (int16_t x = x0; x < x0 + w && x < RB; x++) f[y * RB + x] ^= 0xFF;
+  }
+  restoreFrame(f);
+}
+
 void watchFace(bool full, bool animate) {
   struct tm t;
   wclock::now(t);
+  if (analogFace()) {
+    if (animate && !full) {
+      for (uint8_t g = 3; g >= 1; g--) {
+        drawAnalog(t);
+        tearFrame(t.tm_hour * 60 + t.tm_min + g * 7919, g);
+        show(false);
+      }
+    }
+    drawAnalog(t);
+    show(full);
+    return;
+  }
   if (animate && !full) {  // minute change: heavy, medium, light glitch, then clean
     for (uint8_t g = 3; g >= 1; g--) {
       drawFace(t, g);

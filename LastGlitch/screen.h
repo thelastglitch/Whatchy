@@ -28,6 +28,8 @@ namespace screen {
   void modeSelect(const char *game, const char *const *modes, uint8_t count, uint8_t selected,
                   const char *leftHint = "BACK: menu", const char *rightHint = "MENU: start");
   void watchFace(bool full, bool animate = false);  // time, date, battery; animate = minute glitch
+  bool analogFace();                  // watch face style: analog (true) or digital
+  void setAnalogFace(bool on);
   bool editDateTime();                // interactive; true if a new time was saved
   bool editTimeZone();                // interactive; true if changed
   bool editAutoSync();                // interactive; true if changed
