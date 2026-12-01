@@ -29,6 +29,7 @@ static const char *const MANCALA_MODES[] = {"1P EASY", "1P MEDIUM", "1P HARD", "
 static const char *const ARCHERY_MODES[] = {"1 PLAYER", "2 PLAYERS"};
 static const char *const DARTS_MODES[] = {"1 PLAYER", "2 PLAYERS"};
 static const char *const ULTIMATE_MODES[] = {"1P EASY", "1P HARD", "2 PLAYERS"};
+static const char *const ROOFTOPS_MODES[] = {"1 PLAYER", "2 PLAYERS"};
 static const char *const SUDOKU_MODES[] = {"EASY", "MEDIUM", "HARD"};
 
 static const Game GAMES[] = {
@@ -41,6 +42,7 @@ static const Game GAMES[] = {
   {"Archery",   "ar_best", ARCHERY_MODES,   2, archery::newGame,   archery::play,   archery::score,   archery::status},
   {"Darts",     "dt_best", DARTS_MODES,     2, darts::newGame,     darts::play,     darts::score,     darts::status},
   {"Ultimate",  "ut",      ULTIMATE_MODES,  3, ultimate::newGame,  ultimate::play,  ultimate::score,  ultimate::status},
+  {"Rooftops",  "rt",      ROOFTOPS_MODES,  2, rooftops::newGame,  rooftops::play,  rooftops::score,  rooftops::status},
   {"Sudoku",    "sd",      SUDOKU_MODES,    3, sudoku::newGame,    sudoku::play,    sudoku::score,    sudoku::status},
 };
 static const uint8_t GAME_COUNT = sizeof(GAMES) / sizeof(GAMES[0]);
@@ -280,7 +282,7 @@ static void showSyncResult(bool ok, const char *msg) {
 }
 
 static void stepSettings() {
-  enum : uint8_t { S_TIME, S_CLOCK, S_ZONE, S_FACE, S_AUTO, S_SEARCH, S_PHONE, S_SYNC, S_TEST, S_MAC,
+  enum : uint8_t { S_TIME, S_CLOCK, S_ZONE, S_FACE, S_AUTO, S_SEARCH, S_PHONE, S_SYNC, S_TEST, S_MON, S_MAC,
                    S_BACK, N };
   char clockItem[20], zoneItem[24], autoItem[24], faceItem[20];
   snprintf(clockItem, sizeof(clockItem), "CLOCK: %s", wclock::use24h() ? "24H" : "12H");
@@ -291,7 +293,7 @@ static void stepSettings() {
   if (at < 0) snprintf(autoItem, sizeof(autoItem), "AUTO SYNC: OFF");
   else snprintf(autoItem, sizeof(autoItem), "AUTO SYNC: %02d:%02d", at / 60, at % 60);
   const char *items[N] = {"SET TIME & DATE", clockItem, zoneItem, faceItem, autoItem, "WIFI SEARCH",
-                          "WIFI BY PHONE", "SYNC NOW", "WIFI TEST", "WIFI MAC", "BACK"};
+                          "WIFI BY PHONE", "SYNC NOW", "WIFI TEST", "2.4GHZ MONITOR", "WIFI MAC", "BACK"};
   if (settingsIdx >= N) settingsIdx = 0;
   if (!screenShowing) {
     screen::list("SETTINGS", items, N, settingsIdx, "BACK: home", "MENU: select");
@@ -342,6 +344,9 @@ static void stepSettings() {
     case S_TEST:  // step-by-step connection test; stays on screen until a button
       wnet::test();
       input::wait(120000);
+      break;
+    case S_MON:   // live view of the 2.4 GHz band: who is on which channel, how loud
+      wnet::monitor();
       break;
     case S_MAC: {  // e.g. for a router's allow list
       char mac[20];

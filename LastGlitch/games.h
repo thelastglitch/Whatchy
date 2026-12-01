@@ -100,6 +100,13 @@ namespace ultimate {
   bool status(char *buf, size_t n);
 }
 
+namespace rooftops {
+  void newGame(uint8_t mode);  // 0 = against the watch, 1 = two players
+  PlayResult play();
+  uint32_t score();
+  bool status(char *buf, size_t n);
+}
+
 namespace sudoku {
   void newGame(uint8_t mode);  // 0 easy, 1 medium, 2 hard
   PlayResult play();

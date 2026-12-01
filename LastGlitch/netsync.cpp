@@ -101,6 +101,145 @@ bool setup() {
   return ok;
 }
 
+// ------------------------------------------------------------ 2.4 GHz monitor
+
+// Each network is drawn as its 20 MHz channel shape (about 4 channels wide)
+// at its signal strength, like a spectrum view, rescanned every couple of
+// seconds. MENU pauses, BACK leaves; it stops by itself after 3 minutes.
+static const int16_t GX0 = 22, GX1 = 198, GY0 = 32, GY1 = 158;  // graph area
+static const int8_t RSSI_TOP = -30, RSSI_FLOOR = -95;
+
+static int16_t chX(float ch) {  // channels -1..15 across the graph
+  return GX0 + (int16_t)((ch + 1) * (GX1 - GX0) / 16.0f);
+}
+static int16_t rssiY(int8_t r) {
+  if (r > RSSI_TOP) r = RSSI_TOP;
+  if (r < RSSI_FLOOR) r = RSSI_FLOOR;
+  return GY1 - (int16_t)(r - RSSI_FLOOR) * (GY1 - GY0) / (RSSI_TOP - RSSI_FLOOR);
+}
+
+static void drawMonitor(int16_t n, bool paused, uint8_t sweeps) {
+  display.fillScreen(GxEPD_WHITE);
+  display.fillRect(0, 0, DISPLAY_WIDTH, 24, GxEPD_BLACK);
+  screen::centered("2.4 GHZ MONITOR", 17, &FreeMonoBold9pt7b, GxEPD_WHITE);
+  // grid: dBm lines and channel ticks
+  for (int8_t r = -40; r >= -90; r -= 20) {
+    int16_t y = rssiY(r);
+    for (int16_t x = GX0; x < GX1; x += 4) display.drawPixel(x, y, GxEPD_BLACK);
+    char l[5]; snprintf(l, sizeof(l), "%d", r);
+    smallText(0, y - 3, l);
+  }
+  display.drawFastHLine(GX0, GY1, GX1 - GX0, GxEPD_BLACK);
+  display.drawFastVLine(GX0, GY0, GY1 - GY0, GxEPD_BLACK);
+  for (uint8_t c = 1; c <= 13; c++) {
+    int16_t x = chX(c);
+    display.drawFastVLine(x, GY1, c % 5 == 1 ? 5 : 3, GxEPD_BLACK);
+    if (c % 2 == 1) {
+      char l[3]; snprintf(l, sizeof(l), "%u", c);
+      smallText(x - (c >= 10 ? 5 : 2), GY1 + 7, l);
+    }
+  }
+  // networks; tally per channel for the "best channel" hint
+  uint8_t count[15] = {0};
+  int16_t load[15] = {0};
+  int16_t strongest = -1;
+  for (int16_t i = 0; i < n; i++) {
+    int32_t ch = WiFi.channel(i);
+    if (ch < 1 || ch > 14) continue;
+    int8_t r = WiFi.RSSI(i);
+    count[ch]++;
+    for (int8_t d = -2; d <= 2; d++)  // overlap reaches 2 channels each side
+      if (ch + d >= 1 && ch + d <= 14) load[ch + d] += (r - RSSI_FLOOR) * (3 - abs(d));
+    if (strongest < 0 || r > WiFi.RSSI(strongest)) strongest = i;
+    int16_t yT = rssiY(r), yB = GY1;
+    int16_t xa = chX(ch - 2), xb = chX(ch - 1), xc = chX(ch + 1), xd = chX(ch + 2);
+    if (xa < GX0) xa = GX0;
+    display.drawLine(xa, yB, xb, yT, GxEPD_BLACK);
+    display.drawFastHLine(xb, yT, xc - xb, GxEPD_BLACK);
+    display.drawLine(xc, yT, xd > GX1 ? GX1 : xd, yB, GxEPD_BLACK);
+  }
+  if (strongest >= 0) {  // name the strongest one at its peak
+    char nm[12];
+    snprintf(nm, sizeof(nm), "%.10s", WiFi.SSID(strongest).c_str());
+    if (!nm[0]) snprintf(nm, sizeof(nm), "(hidden)");
+    int16_t x = chX(WiFi.channel(strongest)) - (int16_t)strlen(nm) * 3;
+    if (x < GX0 + 2) x = GX0 + 2;
+    if (x + (int16_t)strlen(nm) * 6 > GX1) x = GX1 - strlen(nm) * 6;
+    int16_t y = rssiY(WiFi.RSSI(strongest)) - 10;
+    if (y < GY0 - 4) y = GY0 - 4;
+    display.fillRect(x - 1, y - 1, strlen(nm) * 6 + 1, 9, GxEPD_WHITE);
+    smallText(x, y, nm);
+  }
+  // quietest of the non-overlapping channels 1, 6, 11
+  uint8_t best = 1;
+  static const uint8_t ALT[] = {6, 11};
+  for (uint8_t c : ALT) if (load[c] < load[best]) best = c;
+  char l1[32], l2[32];
+  snprintf(l1, sizeof(l1), "%d NETS  BEST CH%u %uMHZ", n < 0 ? 0 : n, best, 2407 + 5 * best);
+  snprintf(l2, sizeof(l2), "%s  BACK: exit",
+           paused ? "PAUSED  MENU: go" : sweeps & 1 ? "LIVE *  MENU: hold" : "LIVE    MENU: hold");
+  smallText(2, 179, l1);
+  smallText(2, 191, l2);
+  screen::show(false);
+}
+
+void monitor() {
+  panel("2.4 GHZ MONITOR", "Listening...", nullptr, nullptr, nullptr, nullptr);
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(false, false);
+  const uint32_t LIMIT_MS = 180000;
+  uint32_t t0 = millis();
+  bool paused = false;
+  uint8_t sweeps = 0;
+  int16_t n = 0;
+  input::waitRelease(2000);
+  uint8_t was = input::poll();
+  for (;;) {
+    if (!paused) {
+      WiFi.scanNetworks(true, true, false, 120);  // async, hidden too, active, 120 ms a channel
+    }
+    // wait for the scan (or just for buttons while paused), watching the keys
+    bool exitNow = false, toggle = false;
+    uint32_t w0 = millis();
+    for (;;) {
+      uint8_t b = input::poll(), down = b & ~was;
+      was = b;
+      if (down & BTN_BACK) { exitNow = true; break; }
+      if (down & BTN_MENU) { toggle = true; break; }
+      if (!paused) {
+        int16_t r = WiFi.scanComplete();
+        if (r >= 0 || r == WIFI_SCAN_FAILED) { n = r < 0 ? 0 : r; break; }
+        if (millis() - w0 > 8000) { n = 0; break; }
+      } else if (millis() - w0 > 60000) { exitNow = true; break; }
+      delay(25);
+    }
+    if (exitNow) break;
+    if (toggle) {
+      if (!paused) {  // freeze the last picture
+        while (WiFi.scanComplete() == WIFI_SCAN_RUNNING) delay(20);
+        int16_t r = WiFi.scanComplete();
+        n = r < 0 ? 0 : r;
+      }
+      paused = !paused;
+      if (paused) { drawMonitor(n, true, sweeps); continue; }
+      t0 = millis();
+      continue;
+    }
+    if (!paused) {
+      sweeps++;
+      bool timeUp = millis() - t0 > LIMIT_MS;
+      if (timeUp) paused = true;
+      drawMonitor(n, paused, sweeps);
+      if (!paused) WiFi.scanDelete();
+    }
+  }
+  while (WiFi.scanComplete() == WIFI_SCAN_RUNNING) delay(20);
+  WiFi.scanDelete();
+  radioOff();
+  input::waitRelease(2000);
+  input::refresh();
+}
+
 // ------------------------------------------------------------ search
 
 struct Net { char ssid[33]; int8_t rssi; bool open; };

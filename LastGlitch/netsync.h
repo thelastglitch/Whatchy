@@ -12,6 +12,7 @@ namespace wnet {
   bool setup();                         // interactive screen; true if connected + saved
   // msg receives a short result line; quiet = no screen (daily auto-sync)
   bool syncTime(char *msg, size_t n, bool quiet = false);
+  void monitor();                      // 2.4 GHz spectrum view of nearby networks, live
   void test();                          // step-by-step connection diagnosis on screen
   bool hasCredentials();
   void savedSsid(char *out, size_t n);

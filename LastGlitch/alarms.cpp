@@ -289,11 +289,7 @@ static void ring(const char *title, const char *big, const char *line) {
   display.setRotation(rot);
 }
 
-static void chimeBuzz() {
-  hw::buzz(70);
-  hw::sleepMs(160);
-  hw::buzz(70);
-}
+static void chimeBuzz() { hw::buzz(80); }  // one short tap on the hour
 
 static bool inService = false;
 

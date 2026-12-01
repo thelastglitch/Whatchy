@@ -237,23 +237,32 @@ static void drawAnalog(const struct tm &t) {
   display.setTextColor(GxEPD_BLACK);
   display.setCursor(20, 113);
   display.print("9");
-  // date window at 3 o'clock, weekday above it
+  // "3" balances the "9"; the date and battery sit in the corners outside the dial
+  {
+    int16_t x1, y1; uint16_t w, h;
+    display.getTextBounds("3", 0, 0, &x1, &y1, &w, &h);
+    display.setCursor(180 - (int16_t)w - x1, 113);
+    display.print("3");
+  }
   char b[24];
   if (set) {
+    // weekday top-left, day of month in a box top-right
+    display.setFont(&FreeMonoBold9pt7b);
+    display.setCursor(2, 14);
+    display.print(DAYS[t.tm_wday]);
     snprintf(b, sizeof(b), "%d", t.tm_mday);
-    display.drawRect(144, 89, 36, 22, GxEPD_BLACK);
-    display.drawRect(145, 90, 34, 20, GxEPD_BLACK);
+    display.drawRect(164, 0, 36, 22, GxEPD_BLACK);
+    display.drawRect(165, 1, 34, 20, GxEPD_BLACK);
     int16_t x1, y1; uint16_t w, h;
     display.setFont(&FreeMonoBold12pt7b);
     display.getTextBounds(b, 0, 0, &x1, &y1, &w, &h);
-    display.setCursor(162 - (int16_t)w / 2 - x1, 107);
+    display.setCursor(182 - (int16_t)w / 2 - x1, 18);
     display.print(b);
-    smallText(162 - 9, 79, DAYS[t.tm_wday]);
   }
   smallText(ACX - 45, 58, "THE LAST GLITCH");
   display.fillRect(ACX - 30 + (t.tm_min * 7) % 50, 61, 12, 1, GxEPD_BLACK);  // a little glitch
-  // battery, small, and the next alarm / running timer under the centre
-  int16_t bx = ACX - 13, by = 128;
+  // battery in the bottom-right corner
+  int16_t bx = 172, by = 188;
   uint8_t pct = hw::batteryPercent();
   display.drawRect(bx, by, 24, 11, GxEPD_BLACK);
   display.fillRect(bx + 24, by + 3, 2, 5, GxEPD_BLACK);
@@ -263,6 +272,7 @@ static void drawAnalog(const struct tm &t) {
     display.fillTriangle(bx + 13, by + 1, bx + 9, by + 6, bx + 12, by + 6, GxEPD_BLACK);
     display.fillTriangle(bx + 11, by + 5, bx + 14, by + 5, bx + 10, by + 10, GxEPD_BLACK);
   }
+  // the next alarm / running timer under the centre
   char line[32] = "", at[12];
   int64_t end = alarms::timerEndsAt();
   if (end) { fmtAt(at, sizeof(at), end); snprintf(line, sizeof(line), "TMR %s", at); }
@@ -274,7 +284,7 @@ static void drawAnalog(const struct tm &t) {
     snprintf(line + l, sizeof(line) - l, "%sALM %s", l ? "  " : "", at);
   }
   if (!set) snprintf(line, sizeof(line), "SET THE TIME");
-  if (line[0]) smallText(ACX - (int16_t)strlen(line) * 3, 146, line);
+  if (line[0]) smallText(ACX - (int16_t)strlen(line) * 3, 132, line);
   // hands (10:10 when the time is not set), white edges so they read over the marks
   float mDeg = set ? t.tm_min * 6.0f : 60.0f;
   float hDeg = set ? (t.tm_hour % 12) * 30.0f + t.tm_min * 0.5f : 305.0f;
