@@ -19,7 +19,7 @@
 namespace rooftops {
 
 static const int16_t W = DISPLAY_WIDTH, H = DISPLAY_HEIGHT;
-static const int16_t BAR_H = 12;                     // status bar at the top
+static const int16_t BAR_H = 18;                     // status bar at the top
 static const uint8_t WIN_ROUNDS = 3;
 static const uint8_t MAX_HOLES = 24, MAX_BLDG = 12;
 static const int8_t HOLE_R = 7;
@@ -173,14 +173,6 @@ static void cpuAim() {
 
 // ------------------------------------------------------------------ drawing
 
-static void smallText(int16_t x, int16_t y, const char *t, uint16_t c = GxEPD_BLACK) {
-  display.setFont(nullptr);
-  display.setTextSize(1);
-  display.setTextColor(c);
-  display.setCursor(x, y);
-  display.print(t);
-}
-
 static void drawRobot(uint8_t p) {
   int16_t x = s.rx[p] - BOT_W / 2, y = s.ry[p];  // y = feet
   // legs, body, head with a visor, antenna
@@ -220,29 +212,49 @@ static const char *name(uint8_t p) {
   return p == 0 ? "P1" : "P2";
 }
 
-// Bar: score on the outside, wind in the middle.
+// Text in the game's font (FreeMonoBold 9 pt: 11 px a character); y = baseline.
+static const int16_t CW = 11;
+static void text(int16_t x, int16_t y, const char *t, uint16_t c = GxEPD_BLACK) {
+  display.setFont(&FreeMonoBold9pt7b);
+  display.setTextSize(1);
+  display.setTextColor(c);
+  display.setCursor(x, y);
+  display.print(t);
+}
+
+// Bar: score on the outside (the thrower's side shown in a white box),
+// wind in the middle.
 static void drawBar() {
   display.fillRect(0, 0, W, BAR_H, GxEPD_BLACK);
   char b[24];
-  snprintf(b, sizeof(b), "%s %u", name(0), s.wins[0]);
-  smallText(2, 2, b, GxEPD_WHITE);
-  snprintf(b, sizeof(b), "%u %s", s.wins[1], name(1));
-  smallText(W - 2 - (int16_t)strlen(b) * 6, 2, b, GxEPD_WHITE);
-  // wind: an arrow as long as the wind is strong
-  int16_t cx = W / 2, len = abs(s.wind) * 3;
-  if (s.wind == 0) smallText(cx - 12, 2, "CALM", GxEPD_WHITE);
+  for (uint8_t p = 0; p < 2; p++) {
+    if (p == 0) snprintf(b, sizeof(b), "%s %u", name(0), s.wins[0]);
+    else snprintf(b, sizeof(b), "%u %s", s.wins[1], name(1));
+    int16_t w = (int16_t)strlen(b) * CW, x = p == 0 ? 3 : W - 3 - w;
+    bool up = s.phase == AIM && s.turn == p;
+    if (up) display.fillRect(x - 2, 1, w + 4, BAR_H - 2, GxEPD_WHITE);
+    text(x, 14, b, up ? GxEPD_BLACK : GxEPD_WHITE);
+  }
+  // wind: an arrow as long as the wind is strong, and its strength
+  int16_t cx = W / 2, len = abs(s.wind) * 2 + 4;
+  if (s.wind == 0) text(cx - 2 * CW, 14, "CALM", GxEPD_WHITE);
   else {
-    int16_t d = s.wind > 0 ? 1 : -1, x0 = cx - d * len / 2, x1 = cx + d * len / 2;
-    display.drawFastHLine(min(x0, x1), 6, abs(x1 - x0) + 1, GxEPD_WHITE);
-    display.drawFastHLine(min(x0, x1), 5, abs(x1 - x0) + 1, GxEPD_WHITE);
-    display.drawLine(x1, 5, x1 - d * 3, 2, GxEPD_WHITE);
-    display.drawLine(x1, 6, x1 - d * 3, 9, GxEPD_WHITE);
     snprintf(b, sizeof(b), "%d", abs(s.wind));
-    smallText(s.wind > 0 ? min(x0, x1) - 14 : max(x0, x1) + 4, 2, b, GxEPD_WHITE);
+    int16_t tw = (int16_t)strlen(b) * CW, total = tw + 3 + len;
+    int16_t left = cx - total / 2;
+    int16_t d = s.wind > 0 ? 1 : -1;
+    int16_t ax0, tx;
+    if (d > 0) { tx = left; ax0 = left + tw + 3; }   // "7 --->"
+    else { ax0 = left; tx = left + len + 3; }        // "<--- 7"
+    text(tx, 14, b, GxEPD_WHITE);
+    int16_t tip = d > 0 ? ax0 + len : ax0;
+    display.fillRect(ax0, 8, len, 3, GxEPD_WHITE);
+    display.fillTriangle(tip + d * 2, 9, tip - d * 4, 3, tip - d * 4, 15, GxEPD_WHITE);
   }
 }
 
 // Angle / power readout near the robot whose turn it is, and an aim line.
+// The value being changed is shown inverted.
 static void drawAim(bool editing) {
   uint8_t p = s.turn;
   int16_t dir = p == 0 ? 1 : -1;
@@ -251,30 +263,33 @@ static void drawAim(bool editing) {
   int16_t len = 10 + s.power[p] / 4;
   for (int16_t i = 4; i < len; i += 3)
     display.fillRect(hx + (int16_t)(dir * i * cosf(a)) - 1, hy - (int16_t)(i * sinf(a)) - 1, 2, 2, GxEPD_BLACK);
-  // readout box under the bar, on this robot's side
-  char l1[16], l2[16];
-  bool sel0 = editing && s.field == 0, sel1 = editing && s.field == 1;
-  snprintf(l1, sizeof(l1), "%cANGLE %2u%c", sel0 ? '>' : ' ', s.angle[p], sel0 ? '<' : ' ');
-  snprintf(l2, sizeof(l2), "%cPOWER %3u%c", sel1 ? '>' : ' ', s.power[p], sel1 ? '<' : ' ');
-  int16_t bw = 6 * 11 + 4, bx = p == 0 ? 2 : W - 2 - bw, by = BAR_H + 2;
-  display.fillRect(bx, by, bw, 32, GxEPD_WHITE);
-  display.drawRect(bx, by, bw, 32, GxEPD_BLACK);
-  char t[16];
-  snprintf(t, sizeof(t), "%s THROWS", name(p));
-  smallText(bx + 3, by + 3, t);
-  smallText(bx + 2, by + 13, l1);
-  smallText(bx + 2, by + 22, l2);
+  char l[2][12];
+  snprintf(l[0], sizeof(l[0]), "ANG %3u", s.angle[p]);
+  snprintf(l[1], sizeof(l[1]), "POW %3u", s.power[p]);
+  const int16_t RH = 17;
+  int16_t bw = 7 * CW + 8, bh = 2 * RH + 4, bx = p == 0 ? 2 : W - 2 - bw, by = BAR_H + 2;
+  display.fillRect(bx, by, bw, bh, GxEPD_WHITE);
+  display.drawRect(bx, by, bw, bh, GxEPD_BLACK);
+  for (uint8_t i = 0; i < 2; i++) {
+    int16_t ry = by + 2 + i * RH;
+    bool sel = editing && s.field == i;
+    if (sel) display.fillRect(bx + 2, ry, bw - 4, RH, GxEPD_BLACK);
+    text(bx + 4, ry + 13, l[i], sel ? GxEPD_WHITE : GxEPD_BLACK);
+  }
 }
 
-static void banner(const char *title, const char *l1, const char *l2, const char *l3) {
-  int16_t y0 = 54, h = 92;
-  display.fillRect(10, y0, W - 20, h, GxEPD_WHITE);
-  display.drawRect(10, y0, W - 20, h, GxEPD_BLACK);
-  display.drawRect(12, y0 + 2, W - 24, h - 4, GxEPD_BLACK);
-  screen::centered(title, y0 + 22, &FreeMonoBold9pt7b);
-  const char *ls[3] = {l1, l2, l3};
-  for (uint8_t i = 0; i < 3; i++)
-    if (ls[i]) smallText(W / 2 - (int16_t)strlen(ls[i]) * 3, y0 + 38 + i * 14, ls[i]);
+// A box over the middle: a title and up to 4 lines (16 characters each).
+static void banner(const char *title, const char *l1, const char *l2, const char *l3,
+                   const char *l4 = nullptr) {
+  int16_t y0 = 36, h = 132;
+  display.fillRect(6, y0, W - 12, h, GxEPD_WHITE);
+  display.drawRect(6, y0, W - 12, h, GxEPD_BLACK);
+  display.drawRect(8, y0 + 2, W - 16, h - 4, GxEPD_BLACK);
+  display.fillRect(8, y0 + 2, W - 16, 24, GxEPD_BLACK);
+  screen::centered(title, y0 + 19, &FreeMonoBold9pt7b, GxEPD_WHITE);
+  const char *ls[4] = {l1, l2, l3, l4};
+  for (uint8_t i = 0; i < 4; i++)
+    if (ls[i]) screen::centered(ls[i], y0 + 50 + i * 22, &FreeMonoBold9pt7b);
 }
 
 static void render(bool editing) {
@@ -392,12 +407,12 @@ PlayResult play() {
     if (s.phase != AIM) {
       render(false);
       if (s.phase == INTRO) {
-        banner("ROOFTOPS", "Hit the other robot", "UP/DOWN set, BACK switch", "MENU throws - press MENU");
+        banner("ROOFTOPS", "HIT THE ROBOT", "UP/DOWN: change", "BACK: ANG/POW", "MENU: throw");
       } else if (s.phase == ROUND_END) {
         uint8_t w = s.lastWinner;
-        snprintf(a, sizeof(a), s.selfHit ? "%s hit itself!" : "%s scores!", name(s.selfHit ? 1 - w : w));
+        snprintf(a, sizeof(a), s.selfHit ? "%s HIT ITSELF" : "%s SCORES!", name(s.selfHit ? 1 - w : w));
         snprintf(b, sizeof(b), "%s %u - %u %s", name(0), s.wins[0], s.wins[1], name(1));
-        banner("DIRECT HIT", a, b, "MENU: next round");
+        banner("DIRECT HIT", a, b, "MENU: next");
       } else {
         uint8_t w = s.wins[0] > s.wins[1] ? 0 : 1;
         snprintf(a, sizeof(a), "%s %u - %u %s", name(0), s.wins[0], s.wins[1], name(1));
@@ -425,7 +440,8 @@ PlayResult play() {
     bool cpu = s.players == 1 && s.turn == 1;
     if (cpu) {
       render(false);
-      smallText(W - 80, BAR_H + 4, "thinking...");
+      display.fillRect(W - 6 - 11 * CW, BAR_H + 2, 11 * CW + 6, 20, GxEPD_WHITE);
+      text(W - 3 - 11 * CW, BAR_H + 16, "THINKING...");
       screen::show(full);
       full = false;
       cpuAim();
