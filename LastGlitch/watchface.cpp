@@ -293,10 +293,9 @@ static void drawAnalog(const struct tm &t) {
       display.print(b);
     }
   }
-  // the brand, in two readable lines under the 12
-  centered("THE LAST", 64, &FreeMonoBold9pt7b);
-  centered("GLITCH", 78, &FreeMonoBold9pt7b);
-  display.fillRect(ACX - 30 + (t.tm_min * 7) % 50, 81, 12, 2, GxEPD_BLACK);  // a little glitch
+  // the brand under the 12: the small 6x8 font, drawn twice 1 px apart (bold)
+  for (int8_t o = 0; o <= 1; o++) smallText(ACX - 45 + o, 58, "THE LAST GLITCH");
+  display.fillRect(ACX - 30 + (t.tm_min * 7) % 50, 68, 12, 1, GxEPD_BLACK);  // a little glitch
   syncIcon(15, 185);
   // battery in the bottom-right corner, larger
   int16_t bx = 162, by = 183;

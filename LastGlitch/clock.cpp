@@ -100,13 +100,19 @@ bool applyBuildTime() {
   p.begin("clock", false);
   int64_t applied = p.getLong64("build", 0);
   bool fresh = applied != BUILD_LOCAL_EPOCH;
-  if (fresh) p.putLong64("build", BUILD_LOCAL_EPOCH);
+  if (!fresh) { p.end(); return false; }
+  p.putLong64("build", BUILD_LOCAL_EPOCH);
+  // Keep the zone chosen in Settings across firmware updates; only a watch
+  // that never had one takes the flashing computer's zone.
+  bool hasTz = p.isKey("tz");
+  int16_t tz = hasTz ? p.getShort("tz", 0) : BUILD_TZ_MINUTES;
+  if (!hasTz) p.putShort("tz", tz);
   p.end();
-  if (fresh) setTzMinutes(BUILD_TZ_MINUTES);
-  if (!fresh) return false;
-  // the stamp already includes the expected build + upload time; add the
-  // time since this boot began
-  int64_t us = BUILD_LOCAL_EPOCH * 1000000LL + esp_timer_get_time();
+  // The stamp is the computer's local time (and already includes the expected
+  // build + upload time): move it into the watch's zone, then add the time
+  // since this boot began.
+  int64_t local = BUILD_LOCAL_EPOCH + (int64_t)(tz - BUILD_TZ_MINUTES) * 60;
+  int64_t us = local * 1000000LL + esp_timer_get_time();
   struct timeval tv = {(time_t)(us / 1000000), (suseconds_t)(us % 1000000)};
   settimeofday(&tv, nullptr);
   return true;
