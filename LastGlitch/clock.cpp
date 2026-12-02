@@ -160,7 +160,7 @@ SyncInfo lastSync() {
   Preferences p;
   p.begin("clock", true);
   SyncInfo s = {p.getLong64("syncAt", 0), p.getInt("syncErr", 0), p.getBool("syncOk", false),
-                p.getInt("drift", 0), p.getBool("driftOk", false)};
+                p.getInt("drift", 0), p.getBool("driftOk", false), p.getLong64("syncGood", 0)};
   p.end();
   return s;
 }

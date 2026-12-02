@@ -101,7 +101,7 @@ namespace ultimate {
 }
 
 namespace rooftops {
-  void newGame(uint8_t mode);  // 0 = against the watch, 1 = two players
+  void newGame(uint8_t mode);  // two players; mode unused
   PlayResult play();
   uint32_t score();
   bool status(char *buf, size_t n);

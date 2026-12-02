@@ -29,7 +29,6 @@ static const char *const MANCALA_MODES[] = {"1P EASY", "1P MEDIUM", "1P HARD", "
 static const char *const ARCHERY_MODES[] = {"1 PLAYER", "2 PLAYERS"};
 static const char *const DARTS_MODES[] = {"1 PLAYER", "2 PLAYERS"};
 static const char *const ULTIMATE_MODES[] = {"1P EASY", "1P HARD", "2 PLAYERS"};
-static const char *const ROOFTOPS_MODES[] = {"1 PLAYER", "2 PLAYERS"};
 static const char *const SUDOKU_MODES[] = {"EASY", "MEDIUM", "HARD"};
 
 static const Game GAMES[] = {
@@ -42,7 +41,7 @@ static const Game GAMES[] = {
   {"Archery",   "ar_best", ARCHERY_MODES,   2, archery::newGame,   archery::play,   archery::score,   archery::status},
   {"Darts",     "dt_best", DARTS_MODES,     2, darts::newGame,     darts::play,     darts::score,     darts::status},
   {"Ultimate",  "ut",      ULTIMATE_MODES,  3, ultimate::newGame,  ultimate::play,  ultimate::score,  ultimate::status},
-  {"Rooftops",  "rt",      ROOFTOPS_MODES,  2, rooftops::newGame,  rooftops::play,  rooftops::score,  rooftops::status},
+  {"Rooftops",  "rt",      nullptr,         0, rooftops::newGame,  rooftops::play,  rooftops::score,  rooftops::status},
   {"Sudoku",    "sd",      SUDOKU_MODES,    3, sudoku::newGame,    sudoku::play,    sudoku::score,    sudoku::status},
 };
 static const uint8_t GAME_COUNT = sizeof(GAMES) / sizeof(GAMES[0]);
@@ -99,6 +98,7 @@ static void goTo(AppState st) {
 }
 
 static void watchAndSleep(bool forceFull = false);
+static void openSettingsPage(uint8_t page);
 static void startGame();
 
 // Top two buttons held: the logo, then the watch face.
@@ -221,7 +221,7 @@ static void stepHome() {
   if (ev & BTN_MENU) {
     if (homeIdx == 0) { gameIdx = BOOKS_IDX; BOOKS_APP.newGame(0); goTo(ST_PLAY); }
     else if (homeIdx == 1) goTo(ST_MENU);
-    else goTo(ST_SETTINGS);
+    else { openSettingsPage(0); goTo(ST_SETTINGS); }
   }
 }
 
@@ -281,59 +281,145 @@ static void showSyncResult(bool ok, const char *msg) {
   screen::message("SYNC TIME", t, e, "NOW CORRECTED", d);
 }
 
+// Settings: three pages (TIME, WATCH FACE, WIFI) under a top list.
+enum SettingsAction : uint8_t {
+  A_TIME_PAGE, A_FACE_PAGE, A_WIFI_PAGE, A_HOME,                     // top list
+  A_LAST_SYNC, A_SET_TIME, A_ZONE, A_AUTO, A_SYNC,                   // TIME
+  A_FACE, A_CLOCK,                                                   // WATCH FACE
+  A_SEARCH, A_PHONE, A_TEST, A_MON, A_MAC,                           // WIFI
+  A_UP,                                                              // back to the top list
+};
+static const uint8_t PAGE_TOP[] = {A_TIME_PAGE, A_FACE_PAGE, A_WIFI_PAGE, A_HOME};
+static const uint8_t PAGE_TIME[] = {A_LAST_SYNC, A_SET_TIME, A_ZONE, A_AUTO, A_SYNC, A_UP};
+static const uint8_t PAGE_FACE[] = {A_FACE, A_CLOCK, A_UP};
+static const uint8_t PAGE_WIFI[] = {A_SEARCH, A_PHONE, A_TEST, A_MON, A_MAC, A_UP};
+struct SettingsPage { const char *title; const uint8_t *acts; uint8_t n; };
+static const SettingsPage PAGES[] = {
+  {"SETTINGS", PAGE_TOP, sizeof(PAGE_TOP)},
+  {"TIME", PAGE_TIME, sizeof(PAGE_TIME)},
+  {"WATCH FACE", PAGE_FACE, sizeof(PAGE_FACE)},
+  {"WIFI", PAGE_WIFI, sizeof(PAGE_WIFI)},
+};
+RTC_DATA_ATTR static uint8_t settingsPage = 0;
+
+// "4 HOURS AGO" (long) or "4H AGO" (short, for a list row).
+static void fmtAgo(char *out, size_t n, int64_t secs, bool shortForm) {
+  if (secs < 0) secs = 0;
+  if (secs < 60) { snprintf(out, n, "JUST NOW"); return; }
+  const char *unit; long v;
+  if (secs < 3600) { v = secs / 60; unit = shortForm ? "M" : " MIN"; }
+  else if (secs < 86400) { v = secs / 3600; unit = shortForm ? "H" : (v == 1 ? " HOUR" : " HOURS"); }
+  else { v = secs / 86400; unit = shortForm ? "D" : (v == 1 ? " DAY" : " DAYS"); }
+  snprintf(out, n, "%ld%s AGO", v, unit);
+}
+
+static void settingsLabel(uint8_t act, char *out, size_t n) {
+  switch (act) {
+    case A_TIME_PAGE: snprintf(out, n, "TIME"); break;
+    case A_FACE_PAGE: snprintf(out, n, "WATCH FACE"); break;
+    case A_WIFI_PAGE: snprintf(out, n, "WIFI"); break;
+    case A_HOME: case A_UP: snprintf(out, n, "BACK"); break;
+    case A_LAST_SYNC: {
+      wclock::SyncInfo si = wclock::lastSync();
+      char ago[16];
+      if (!si.when) { snprintf(out, n, "NEVER SYNCED"); break; }
+      fmtAgo(ago, sizeof(ago), (int64_t)time(nullptr) - si.when, true);
+      snprintf(out, n, si.ok ? "SYNCED %s" : "FAILED %s", ago);
+      break;
+    }
+    case A_SET_TIME: snprintf(out, n, "SET TIME & DATE"); break;
+    case A_ZONE: {
+      int16_t tz = wclock::tzMinutes();
+      snprintf(out, n, "ZONE: UTC%c%d:%02d", tz < 0 ? '-' : '+', abs(tz) / 60, abs(tz) % 60);
+      break;
+    }
+    case A_AUTO: {
+      int16_t at = wclock::autoSyncMinute();
+      if (at < 0) snprintf(out, n, "AUTO SYNC: OFF");
+      else snprintf(out, n, "AUTO SYNC: %02d:%02d", at / 60, at % 60);
+      break;
+    }
+    case A_SYNC: snprintf(out, n, "SYNC NOW"); break;
+    case A_FACE: snprintf(out, n, "STYLE: %s", screen::analogFace() ? "ANALOG" : "DIGITAL"); break;
+    case A_CLOCK: snprintf(out, n, "CLOCK: %s", wclock::use24h() ? "24H" : "12H"); break;
+    case A_SEARCH: snprintf(out, n, "WIFI SEARCH"); break;
+    case A_PHONE: snprintf(out, n, "WIFI BY PHONE"); break;
+    case A_TEST: snprintf(out, n, "WIFI TEST"); break;
+    case A_MON: snprintf(out, n, "2.4GHZ MONITOR"); break;
+    case A_MAC: snprintf(out, n, "WIFI MAC"); break;
+    default: out[0] = 0;
+  }
+}
+
+static void openSettingsPage(uint8_t page) {
+  settingsPage = page;
+  settingsIdx = 0;
+  screenShowing = false;
+}
+
 static void stepSettings() {
-  enum : uint8_t { S_TIME, S_CLOCK, S_ZONE, S_FACE, S_AUTO, S_SEARCH, S_PHONE, S_SYNC, S_TEST, S_MON, S_MAC,
-                   S_BACK, N };
-  char clockItem[20], zoneItem[24], autoItem[24], faceItem[20];
-  snprintf(clockItem, sizeof(clockItem), "CLOCK: %s", wclock::use24h() ? "24H" : "12H");
-  int16_t tz = wclock::tzMinutes();
-  snprintf(zoneItem, sizeof(zoneItem), "ZONE: UTC%c%d:%02d", tz < 0 ? '-' : '+', abs(tz) / 60, abs(tz) % 60);
-  snprintf(faceItem, sizeof(faceItem), "FACE: %s", screen::analogFace() ? "ANALOG" : "DIGITAL");
-  int16_t at = wclock::autoSyncMinute();
-  if (at < 0) snprintf(autoItem, sizeof(autoItem), "AUTO SYNC: OFF");
-  else snprintf(autoItem, sizeof(autoItem), "AUTO SYNC: %02d:%02d", at / 60, at % 60);
-  const char *items[N] = {"SET TIME & DATE", clockItem, zoneItem, faceItem, autoItem, "WIFI SEARCH",
-                          "WIFI BY PHONE", "SYNC NOW", "WIFI TEST", "2.4GHZ MONITOR", "WIFI MAC", "BACK"};
-  if (settingsIdx >= N) settingsIdx = 0;
+  if (settingsPage >= sizeof(PAGES) / sizeof(PAGES[0])) settingsPage = 0;
+  const SettingsPage &pg = PAGES[settingsPage];
+  if (settingsIdx >= pg.n) settingsIdx = 0;
   if (!screenShowing) {
-    screen::list("SETTINGS", items, N, settingsIdx, "BACK: home", "MENU: select");
+    char labels[8][24];
+    const char *items[8];
+    for (uint8_t i = 0; i < pg.n; i++) { settingsLabel(pg.acts[i], labels[i], sizeof(labels[i])); items[i] = labels[i]; }
+    screen::list(pg.title, items, pg.n, settingsIdx, settingsPage ? "BACK: settings" : "BACK: home",
+                 "MENU: select");
     screenShowing = true;
   }
   uint8_t ev = input::wait(MENU_IDLE_MS);
   if (!ev) { watchAndSleep(); return; }
   if (input::quit()) { quitToMenu(); return; }
   uint8_t prev = settingsIdx;
-  if (ev & BTN_UP) settingsIdx = (settingsIdx + N - 1) % N;
-  if (ev & BTN_DOWN) settingsIdx = (settingsIdx + 1) % N;
+  if (ev & BTN_UP) settingsIdx = (settingsIdx + pg.n - 1) % pg.n;
+  if (ev & BTN_DOWN) settingsIdx = (settingsIdx + 1) % pg.n;
   if (settingsIdx != prev) screenShowing = false;
-  if (ev & BTN_BACK) { goTo(ST_HOME); return; }
+  if (ev & BTN_BACK) {
+    if (settingsPage) { uint8_t from = settingsPage; openSettingsPage(0); settingsIdx = from - 1; }
+    else goTo(ST_HOME);
+    return;
+  }
   if (!(ev & BTN_MENU)) return;
   screenShowing = false;
+  uint8_t act = pg.acts[settingsIdx];
   char msg[24];
-  switch (settingsIdx) {
-    case S_TIME:
+  switch (act) {
+    case A_TIME_PAGE: openSettingsPage(1); break;
+    case A_FACE_PAGE: openSettingsPage(2); break;
+    case A_WIFI_PAGE: openSettingsPage(3); break;
+    case A_HOME: goTo(ST_HOME); break;
+    case A_UP: { uint8_t from = settingsPage; openSettingsPage(0); settingsIdx = from - 1; break; }
+    case A_LAST_SYNC: {  // the details behind the short row
+      wclock::SyncInfo si = wclock::lastSync();
+      char l1[24], l2[24] = "", l3[24] = "";
+      int64_t now = time(nullptr);
+      if (!si.when) {
+        screen::message("LAST SYNC", "Never synced", "use SYNC NOW");
+      } else {
+        fmtAgo(l1, sizeof(l1), now - si.when, false);
+        snprintf(l2, sizeof(l2), "%s", si.ok ? "SUCCESSFUL" : "FAILED");
+        if (!si.ok && si.goodWhen) {
+          char ago[20];
+          fmtAgo(ago, sizeof(ago), now - si.goodWhen, true);
+          snprintf(l3, sizeof(l3), "LAST OK %s", ago);
+        } else if (si.ok) {
+          char e[12];
+          screen::fmtError(e, sizeof(e), si.errorMs);
+          snprintf(l3, sizeof(l3), "WAS OFF %s", e);
+        }
+        screen::message("LAST SYNC", l1, l2, l3[0] ? l3 : nullptr);
+      }
+      input::wait(60000);
+      break;
+    }
+    case A_SET_TIME:
       if (screen::editDateTime()) { watchAndSleep(true); return; }  // show the new time
       break;
-    case S_CLOCK:
-      wclock::setUse24h(!wclock::use24h());
-      break;
-    case S_ZONE:
-      screen::editTimeZone();
-      break;
-    case S_FACE:
-      screen::setAnalogFace(!screen::analogFace());
-      break;
-    case S_AUTO:
-      screen::editAutoSync();
-      break;
-    case S_SEARCH:  // scan, pick a network, type its password; then set the clock
-    case S_PHONE:   // or the set-up portal on a phone (like the original firmware)
-      if (settingsIdx == S_SEARCH ? wnet::search() : wnet::setup()) {
-        showSyncResult(wnet::syncTime(msg, sizeof(msg)), msg);
-        input::wait(30000);
-      }
-      break;
-    case S_SYNC:
+    case A_ZONE: screen::editTimeZone(); break;
+    case A_AUTO: screen::editAutoSync(); break;
+    case A_SYNC:
       if (!wnet::hasCredentials()) {
         screen::message("SYNC TIME", "No Wi-Fi saved", "use WIFI SEARCH");
       } else {
@@ -341,22 +427,29 @@ static void stepSettings() {
       }
       input::wait(30000);
       break;
-    case S_TEST:  // step-by-step connection test; stays on screen until a button
+    case A_FACE: screen::setAnalogFace(!screen::analogFace()); break;
+    case A_CLOCK: wclock::setUse24h(!wclock::use24h()); break;
+    case A_SEARCH:  // scan, pick a network, type its password; then set the clock
+    case A_PHONE:   // or the set-up portal on a phone (like the original firmware)
+      if (act == A_SEARCH ? wnet::search() : wnet::setup()) {
+        showSyncResult(wnet::syncTime(msg, sizeof(msg)), msg);
+        input::wait(30000);
+      }
+      break;
+    case A_TEST:  // step-by-step connection test; stays on screen until a button
       wnet::test();
       input::wait(120000);
       break;
-    case S_MON:   // live view of the 2.4 GHz band: who is on which channel, how loud
+    case A_MON:   // live view of the 2.4 GHz band: who is on which channel, how loud
       wnet::monitor();
       break;
-    case S_MAC: {  // e.g. for a router's allow list
+    case A_MAC: {  // e.g. for a router's allow list
       char mac[20];
       wnet::macAddress(mac, sizeof(mac));
       screen::message("WIFI MAC ADDRESS", "This watch:", mac);
       input::wait(120000);
       break;
     }
-    default:
-      goTo(ST_HOME);
   }
 }
 

@@ -1,6 +1,7 @@
 // Rooftops: an artillery duel over a city skyline.
 //
-// Two robots stand on rooftops and take turns throwing a bolt at each other.
+// A game for two players. Two robots stand on rooftops and take turns
+// throwing a bolt at each other.
 // Set the throw's angle and power, mind the wind, and let go. A bolt that hits
 // a building knocks a hole in it; a bolt that hits a robot wins the round
 // (hitting yourself gives the round away). First to 3 rounds wins.
@@ -33,7 +34,6 @@ static const uint32_t IDLE_SLEEP_MS = 600000;
 enum Phase : uint8_t { INTRO, AIM, ROUND_END, FINAL };
 
 struct State {
-  uint8_t players;            // 1 = against the watch, 2 = two players
   uint8_t turn;               // whose throw (0 = left robot, 1 = right robot)
   uint8_t starter;            // who threw first this round
   uint8_t wins[2];
@@ -44,7 +44,6 @@ struct State {
   uint8_t lastWinner;
   bool selfHit;
   bool over;
-  uint8_t cpuMiss;            // how far off the watch still aims (shrinks each throw)
   uint32_t seed;              // window pattern of this skyline
   uint8_t nb;                 // buildings
   uint8_t bx[MAX_BLDG + 1];   // building left edges (+ the right end)
@@ -84,7 +83,6 @@ static void newRound() {
   s.nh = 0;
   s.wind = (int8_t)rnd(-10, 10);
   s.seed = rng();
-  s.cpuMiss = 22;
   s.selfHit = false;
 }
 
@@ -147,30 +145,6 @@ static uint8_t fly(uint8_t who, uint8_t angle, uint8_t power, int8_t wind, int16
   return 3;
 }
 
-// The watch's throw: the best of a grid of throws for this wind, then made
-// worse by cpuMiss (which shrinks each turn, so it closes in).
-static void cpuAim() {
-  uint8_t me = 1, them = 0;
-  int32_t best = INT32_MAX;
-  uint8_t ba = 45, bp = 50;
-  for (uint8_t a = 20; a <= 80; a += 4) {
-    for (uint8_t p = 20; p <= 100; p += 2) {
-      int16_t ex, ey;
-      uint8_t r = fly(me, a, p, s.wind, &ex, &ey, nullptr);
-      int32_t d;
-      if (r == them) d = 0;
-      else if (r == me) d = 100000;
-      else d = abs(ex - s.rx[them]) * 4 + abs(ey - s.ry[them]);
-      if (d < best) { best = d; ba = a; bp = p; }
-    }
-  }
-  int16_t err = s.cpuMiss;
-  int16_t p = bp + rnd(-err, err) / 2, a = ba + rnd(-err, err) / 3;
-  s.angle[me] = constrain(a, 5, 85);
-  s.power[me] = constrain(p, 5, 100);
-  s.cpuMiss = s.cpuMiss > 4 ? s.cpuMiss * 2 / 3 : 3;
-}
-
 // ------------------------------------------------------------------ drawing
 
 static void drawRobot(uint8_t p) {
@@ -207,10 +181,7 @@ static void drawCity() {
   for (uint8_t p = 0; p < 2; p++) drawRobot(p);
 }
 
-static const char *name(uint8_t p) {
-  if (s.players == 1) return p == 0 ? "YOU" : "CPU";
-  return p == 0 ? "P1" : "P2";
-}
+static const char *name(uint8_t p) { return p == 0 ? "P1" : "P2"; }
 
 // Text in the game's font (FreeMonoBold 9 pt: 11 px a character); y = baseline.
 static const int16_t CW = 11;
@@ -353,9 +324,8 @@ static uint8_t throwBolt() {
 
 // ------------------------------------------------------------------ API
 
-void newGame(uint8_t mode) {
+void newGame(uint8_t) {
   memset(&s, 0, sizeof(s));
-  s.players = mode == 1 ? 2 : 1;
   for (uint8_t p = 0; p < 2; p++) { s.angle[p] = 45; s.power[p] = 50; }
   s.starter = 0;
   s.turn = 0;
@@ -416,7 +386,7 @@ PlayResult play() {
       } else {
         uint8_t w = s.wins[0] > s.wins[1] ? 0 : 1;
         snprintf(a, sizeof(a), "%s %u - %u %s", name(0), s.wins[0], s.wins[1], name(1));
-        const char *t = s.players == 1 ? (w == 0 ? "YOU WIN!" : "CPU WINS") : (w == 0 ? "P1 WINS!" : "P2 WINS!");
+        const char *t = w == 0 ? "P1 WINS!" : "P2 WINS!";
         banner(t, a, nullptr, "press a button");
       }
       screen::show(full);
@@ -436,19 +406,8 @@ PlayResult play() {
       continue;
     }
 
-    // AIM: the watch plays the right robot in 1-player mode
-    bool cpu = s.players == 1 && s.turn == 1;
-    if (cpu) {
-      render(false);
-      display.fillRect(W - 6 - 11 * CW, BAR_H + 2, 11 * CW + 6, 20, GxEPD_WHITE);
-      text(W - 3 - 11 * CW, BAR_H + 16, "THINKING...");
-      screen::show(full);
-      full = false;
-      cpuAim();
-      render(false);
-      screen::show(false);
-      hw::sleepMs(900);
-    } else {
+    // AIM
+    {
       render(true);
       screen::show(full);
       full = false;

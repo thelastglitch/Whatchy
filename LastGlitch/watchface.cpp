@@ -216,6 +216,39 @@ static void hand(float deg, float len, float w, float tail, uint16_t c) {
   display.fillTriangle(x0, y0, x2, y2, x3, y3, c);
 }
 
+// Sync status for the analog face: two arrows chasing round a circle, with a
+// tick if the clock was set from the internet in the last 24 hours, else a cross.
+static void arcArrow(int16_t cx, int16_t cy, int16_t r, float from, float to) {  // degrees, clockwise from 12
+  for (float d = from; d <= to; d += 2) {
+    float a = d * (float)M_PI / 180.0f;
+    for (float rr = r - 1; rr <= r + 1; rr += 0.5f)
+      display.drawPixel(cx + (int16_t)lroundf(rr * sinf(a)), cy - (int16_t)lroundf(rr * cosf(a)), GxEPD_BLACK);
+  }
+  float a = to * (float)M_PI / 180.0f;
+  float px = cx + r * sinf(a), py = cy - r * cosf(a);
+  float tx = cosf(a), ty = sinf(a);   // clockwise direction
+  float nx = sinf(a), ny = -cosf(a);  // outwards
+  display.fillTriangle(px + tx * 5, py + ty * 5, px - tx * 2 + nx * 5, py - ty * 2 + ny * 5,
+                       px - tx * 2 - nx * 5, py - ty * 2 - ny * 5, GxEPD_BLACK);
+}
+
+static void syncIcon(int16_t cx, int16_t cy) {
+  wclock::SyncInfo si = wclock::lastSync();
+  bool fresh = si.goodWhen && (int64_t)time(nullptr) - si.goodWhen <= 86400;
+  const int16_t R = 11;
+  arcArrow(cx, cy, R, 200, 335);
+  arcArrow(cx, cy, R, 20, 155);
+  for (int8_t o = -1; o <= 1; o++) {
+    if (fresh) {  // tick
+      display.drawLine(cx - 5, cy + o, cx - 2, cy + 3 + o, GxEPD_BLACK);
+      display.drawLine(cx - 2, cy + 3 + o, cx + 5, cy - 4 + o, GxEPD_BLACK);
+    } else {      // cross
+      display.drawLine(cx - 4 + o, cy - 4, cx + 4 + o, cy + 4, GxEPD_BLACK);
+      display.drawLine(cx + 4 + o, cy - 4, cx - 4 + o, cy + 4, GxEPD_BLACK);
+    }
+  }
+}
+
 static void drawAnalog(const struct tm &t) {
   bool set = wclock::isSet();
   display.fillScreen(GxEPD_WHITE);
@@ -246,31 +279,38 @@ static void drawAnalog(const struct tm &t) {
   }
   char b[24];
   if (set) {
-    // weekday top-left, day of month in a box top-right
-    display.setFont(&FreeMonoBold9pt7b);
-    display.setCursor(2, 14);
-    display.print(DAYS[t.tm_wday]);
-    snprintf(b, sizeof(b), "%d", t.tm_mday);
-    display.drawRect(164, 0, 36, 22, GxEPD_BLACK);
-    display.drawRect(165, 1, 34, 20, GxEPD_BLACK);
-    int16_t x1, y1; uint16_t w, h;
-    display.setFont(&FreeMonoBold12pt7b);
-    display.getTextBounds(b, 0, 0, &x1, &y1, &w, &h);
-    display.setCursor(182 - (int16_t)w / 2 - x1, 18);
-    display.print(b);
+    // weekday top-left and day of month top-right, each in a box (the corners
+    // outside the dial hold about 38x22 px)
+    for (uint8_t k = 0; k < 2; k++) {
+      int16_t x0 = k == 0 ? 0 : 162;
+      display.drawRect(x0, 0, 38, 22, GxEPD_BLACK);
+      display.drawRect(x0 + 1, 1, 36, 20, GxEPD_BLACK);
+      if (k == 0) { snprintf(b, sizeof(b), "%s", DAYS[t.tm_wday]); display.setFont(&FreeMonoBold9pt7b); }
+      else { snprintf(b, sizeof(b), "%d", t.tm_mday); display.setFont(&FreeMonoBold12pt7b); }
+      int16_t x1, y1; uint16_t w, h;
+      display.getTextBounds(b, 0, 0, &x1, &y1, &w, &h);
+      display.setCursor(x0 + 19 - (int16_t)w / 2 - x1, 11 - (int16_t)h / 2 - y1);
+      display.print(b);
+    }
   }
-  smallText(ACX - 45, 58, "THE LAST GLITCH");
-  display.fillRect(ACX - 30 + (t.tm_min * 7) % 50, 61, 12, 1, GxEPD_BLACK);  // a little glitch
-  // battery in the bottom-right corner
-  int16_t bx = 172, by = 188;
+  // the brand, in two readable lines under the 12
+  centered("THE LAST", 64, &FreeMonoBold9pt7b);
+  centered("GLITCH", 78, &FreeMonoBold9pt7b);
+  display.fillRect(ACX - 30 + (t.tm_min * 7) % 50, 81, 12, 2, GxEPD_BLACK);  // a little glitch
+  syncIcon(15, 185);
+  // battery in the bottom-right corner, larger
+  int16_t bx = 162, by = 183;
   uint8_t pct = hw::batteryPercent();
-  display.drawRect(bx, by, 24, 11, GxEPD_BLACK);
-  display.fillRect(bx + 24, by + 3, 2, 5, GxEPD_BLACK);
-  display.fillRect(bx + 2, by + 2, (20 * pct + 50) / 100, 7, GxEPD_BLACK);
-  if (hw::usbPlugged()) {
-    display.fillRect(bx + 8, by + 1, 8, 9, GxEPD_WHITE);
-    display.fillTriangle(bx + 13, by + 1, bx + 9, by + 6, bx + 12, by + 6, GxEPD_BLACK);
-    display.fillTriangle(bx + 11, by + 5, bx + 14, by + 5, bx + 10, by + 10, GxEPD_BLACK);
+  display.drawRect(bx, by, 34, 17, GxEPD_BLACK);
+  display.drawRect(bx + 1, by + 1, 32, 15, GxEPD_BLACK);
+  display.fillRect(bx + 34, by + 5, 3, 7, GxEPD_BLACK);
+  display.fillRect(bx + 3, by + 3, (28 * pct + 50) / 100, 11, GxEPD_BLACK);
+  if (hw::usbPlugged()) {  // a white bolt with a black edge
+    int16_t cx = bx + 17, cy = by + 8;
+    display.fillTriangle(cx + 3, cy - 7, cx - 5, cy + 1, cx + 1, cy + 1, GxEPD_WHITE);
+    display.fillTriangle(cx - 1, cy - 1, cx + 5, cy - 1, cx - 3, cy + 7, GxEPD_WHITE);
+    display.drawLine(cx + 3, cy - 7, cx - 5, cy + 1, GxEPD_BLACK);
+    display.drawLine(cx + 5, cy - 1, cx - 3, cy + 7, GxEPD_BLACK);
   }
   // the next alarm / running timer under the centre
   char line[32] = "", at[12];
