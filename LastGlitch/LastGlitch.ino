@@ -285,13 +285,13 @@ static void showSyncResult(bool ok, const char *msg) {
 enum SettingsAction : uint8_t {
   A_TIME_PAGE, A_FACE_PAGE, A_WIFI_PAGE, A_HOME,                     // top list
   A_LAST_SYNC, A_SET_TIME, A_ZONE, A_AUTO, A_SYNC,                   // TIME
-  A_FACE, A_CLOCK,                                                   // WATCH FACE
+  A_FACE, A_CLOCK, A_GLITCH,                                         // WATCH FACE
   A_SEARCH, A_PHONE, A_TEST, A_MON, A_MAC,                           // WIFI
   A_UP,                                                              // back to the top list
 };
 static const uint8_t PAGE_TOP[] = {A_TIME_PAGE, A_FACE_PAGE, A_WIFI_PAGE, A_HOME};
 static const uint8_t PAGE_TIME[] = {A_LAST_SYNC, A_SET_TIME, A_ZONE, A_AUTO, A_SYNC, A_UP};
-static const uint8_t PAGE_FACE[] = {A_FACE, A_CLOCK, A_UP};
+static const uint8_t PAGE_FACE[] = {A_FACE, A_CLOCK, A_GLITCH, A_UP};
 static const uint8_t PAGE_WIFI[] = {A_SEARCH, A_PHONE, A_TEST, A_MON, A_MAC, A_UP};
 struct SettingsPage { const char *title; const uint8_t *acts; uint8_t n; };
 static const SettingsPage PAGES[] = {
@@ -342,6 +342,7 @@ static void settingsLabel(uint8_t act, char *out, size_t n) {
     case A_SYNC: snprintf(out, n, "SYNC NOW"); break;
     case A_FACE: snprintf(out, n, "STYLE: %s", screen::analogFace() ? "ANALOG" : "DIGITAL"); break;
     case A_CLOCK: snprintf(out, n, "CLOCK: %s", wclock::use24h() ? "24H" : "12H"); break;
+    case A_GLITCH: snprintf(out, n, "GLITCH: %s", screen::glitchOn() ? "ON" : "OFF"); break;
     case A_SEARCH: snprintf(out, n, "WIFI SEARCH"); break;
     case A_PHONE: snprintf(out, n, "WIFI BY PHONE"); break;
     case A_TEST: snprintf(out, n, "WIFI TEST"); break;
@@ -429,6 +430,7 @@ static void stepSettings() {
       break;
     case A_FACE: screen::setAnalogFace(!screen::analogFace()); break;
     case A_CLOCK: wclock::setUse24h(!wclock::use24h()); break;
+    case A_GLITCH: screen::setGlitchOn(!screen::glitchOn()); break;
     case A_SEARCH:  // scan, pick a network, type its password; then set the clock
     case A_PHONE:   // or the set-up portal on a phone (like the original firmware)
       if (act == A_SEARCH ? wnet::search() : wnet::setup()) {

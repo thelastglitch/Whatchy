@@ -2,7 +2,8 @@
 //
 // A game for two players. Two robots stand on rooftops and take turns
 // throwing a bolt at each other.
-// Set the throw's angle and power, mind the wind, and let go. A bolt that hits
+// Set the throw's angle (-45 to 135 degrees: over 90 throws backwards) and
+// power (0 to 150), mind the wind, and let go. A bolt that hits
 // a building knocks a hole in it; a bolt that hits a robot wins the round
 // (hitting yourself gives the round away). First to 3 rounds wins.
 // Each round has a new skyline and new wind.
@@ -37,7 +38,8 @@ struct State {
   uint8_t turn;               // whose throw (0 = left robot, 1 = right robot)
   uint8_t starter;            // who threw first this round
   uint8_t wins[2];
-  uint8_t angle[2], power[2]; // remembered per player
+  int16_t angle[2];           // -45..135 degrees, 0 = level towards the other robot, over 90 = backwards
+  uint8_t power[2];           // 0..150; both remembered per player
   uint8_t field;              // 0 = angle, 1 = power
   int8_t wind;                // -10..10, positive blows right
   uint8_t phase;
@@ -121,13 +123,14 @@ static void addHole(int16_t x, int16_t y) {
 // 3 = left the screen or hit the ground.
 struct Path { int16_t x[160], y[160]; uint8_t n; };
 
-static uint8_t fly(uint8_t who, uint8_t angle, uint8_t power, int8_t wind, int16_t *ex, int16_t *ey,
+static uint8_t fly(uint8_t who, int16_t angle, uint8_t power, int8_t wind, int16_t *ex, int16_t *ey,
                    Path *path) {
   float a = angle * (float)M_PI / 180.0f, v = power * V_PER_POWER;
   float dir = who == 0 ? 1.0f : -1.0f;
   float x = s.rx[who] + dir * 6, y = s.ry[who] - BOT_H;
   float vx = v * cosf(a) * dir, vy = -v * sinf(a);
   if (path) path->n = 0;
+  bool clear = false;  // the bolt has left the thrower's own outline (then it can hit it)
   for (uint16_t step = 0; step < 2000; step++) {
     vx += wind * WIND_K * DT;
     vy += G * DT;
@@ -136,9 +139,11 @@ static uint8_t fly(uint8_t who, uint8_t angle, uint8_t power, int8_t wind, int16
     int16_t ix = (int16_t)lroundf(x), iy = (int16_t)lroundf(y);
     if (path && step % 6 == 0 && path->n < 160) { path->x[path->n] = ix; path->y[path->n] = iy; path->n++; }
     if (ix < -2 || ix > W + 1 || iy >= H) { *ex = ix; *ey = iy; return 3; }
-    if (iy < BAR_H) continue;  // above the screen: still flying
+    if (iy < BAR_H) { clear = true; continue; }  // above the screen: still flying
     int8_t r = robotAt(ix, iy);
-    if (r >= 0 && !(r == who && step < 40)) { *ex = ix; *ey = iy; return r; }  // not while leaving the hand
+    if (r != who) clear = true;
+    // a bolt that comes back down on its thrower hits it too
+    if (r >= 0 && (r != who || clear)) { *ex = ix; *ey = iy; return r; }
     if (solid(ix, iy)) { *ex = ix; *ey = iy; return 2; }
   }
   *ex = (int16_t)x; *ey = (int16_t)y;
@@ -235,7 +240,7 @@ static void drawAim(bool editing) {
   for (int16_t i = 4; i < len; i += 3)
     display.fillRect(hx + (int16_t)(dir * i * cosf(a)) - 1, hy - (int16_t)(i * sinf(a)) - 1, 2, 2, GxEPD_BLACK);
   char l[2][12];
-  snprintf(l[0], sizeof(l[0]), "ANG %3u", s.angle[p]);
+  snprintf(l[0], sizeof(l[0]), "ANG %3d", s.angle[p]);
   snprintf(l[1], sizeof(l[1]), "POW %3u", s.power[p]);
   const int16_t RH = 17;
   int16_t bw = 7 * CW + 8, bh = 2 * RH + 4, bx = p == 0 ? 2 : W - 2 - bw, by = BAR_H + 2;
@@ -352,8 +357,8 @@ static bool adjust(uint8_t btn) {  // false: the quit gesture was made
   uint8_t p = s.turn;
   int8_t d = btn == BTN_UP ? 1 : -1;
   auto bump = [&](int8_t by) {
-    if (s.field == 0) s.angle[p] = constrain((int16_t)s.angle[p] + by, 0, 90);
-    else s.power[p] = constrain((int16_t)s.power[p] + by, 1, 100);
+    if (s.field == 0) s.angle[p] = constrain(s.angle[p] + by, -45, 135);
+    else s.power[p] = constrain((int16_t)s.power[p] + by, 0, 150);
   };
   bump(d);
   render(true);

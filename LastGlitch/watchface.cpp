@@ -193,6 +193,21 @@ bool analogFace() {
   return v;
 }
 
+bool glitchOn() {
+  Preferences p;
+  p.begin("clock", true);
+  bool v = p.getBool("glitch", true);
+  p.end();
+  return v;
+}
+
+void setGlitchOn(bool on) {
+  Preferences p;
+  p.begin("clock", false);
+  p.putBool("glitch", on);
+  p.end();
+}
+
 void setAnalogFace(bool on) {
   Preferences p;
   p.begin("clock", false);
@@ -363,6 +378,7 @@ static void tearFrame(uint32_t seed, uint8_t strength) {
 void watchFace(bool full, bool animate) {
   struct tm t;
   wclock::now(t);
+  if (!glitchOn()) animate = false;  // Settings > WATCH FACE > GLITCH: saves about a third of the battery
   if (analogFace()) {
     if (animate && !full) {
       for (uint8_t g = 3; g >= 1; g--) {

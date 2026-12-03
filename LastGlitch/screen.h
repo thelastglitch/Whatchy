@@ -30,6 +30,8 @@ namespace screen {
   void watchFace(bool full, bool animate = false);  // time, date, battery; animate = minute glitch
   bool analogFace();                  // watch face style: analog (true) or digital
   void setAnalogFace(bool on);
+  bool glitchOn();                    // the minute-change glitch animation on the watch face
+  void setGlitchOn(bool on);
   bool editDateTime();                // interactive; true if a new time was saved
   bool editTimeZone();                // interactive; true if changed
   bool editAutoSync();                // interactive; true if changed
